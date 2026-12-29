@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling>=1.21"]
+build-backend = "hatchling.build"
+
+[project]
+name = "open-webui-bluechatbox"
+dynamic = ["version"]
+description = "BlueChatBox for Open WebUI: chat with your Open WebUI from the BlueChatBox app on iPhone, Android, Mac and the web, with optional end-to-end encryption."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+authors = [{ name = "BlueChatBox", email = "support@bluechatbox.com" }]
+keywords = ["open-webui", "bluechatbox", "chat", "mobile", "function"]
+dependencies = [
+  "httpx>=0.27",
+  "cryptography>=42",
+  "bluechatbox-mls>=0.1.2; sys_platform != 'win32'",
+]
+
+[project.urls]
+Homepage = "https://bluechatbox.com"
+Source = "https://github.com/bluechatbox/openwebui-bluechatbox"
+
+[tool.hatch.version]
+path = "open_webui_bluechatbox/client.py"
+pattern = 'VERSION = "(?P<version>[^"]+)"'
+
+[tool.hatch.build.targets.wheel]
+packages = ["open_webui_bluechatbox"]
+
+[tool.hatch.build.targets.sdist]
+include = ["open_webui_bluechatbox", "function", "tests", "README.md", "LICENSE", "CHANGELOG.md"]

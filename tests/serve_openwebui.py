@@ -1,0 +1,8 @@
+"""Open WebUI for live_sim.py. Attachments may come from the pretend BlueChatBox (plain http on this computer)."""
+import os
+os.environ["FROM_INIT_PY"] = "true"  # as `open-webui serve` does
+import open_webui_bluechatbox.base as base
+base.is_allowed_attachment_url = lambda u, b=None: u.startswith("http://127.0.0.1:9100/")
+base.TASK_CARD_AFTER_SECONDS = 4
+import uvicorn
+uvicorn.run("open_webui.main:app", host="127.0.0.1", port=9200, log_level="info")
