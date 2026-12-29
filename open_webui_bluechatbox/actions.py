@@ -18,10 +18,17 @@ import httpx
 from .base import _messages
 from .client import BcbError
 from .groups import hints
+from .owui import OwuiError
 from .text import bcb_bullets, card_text, cut, message_id, parse_attachments, split_text
 from .voice import speakable, voice_note
 
 ASKED = "I've asked my owner. I'll do it once they OK it."
+
+OFFER = (
+    "You just got a card for a whole request from a group. Open WebUI can also show you each action by itself before it runs. "
+    "That needs tool permissions, a setting in your Open WebUI that's off now. Turn it on? In your own chats, tools keep "
+    "working as they do now."
+)
 
 
 class Actions:
@@ -123,8 +130,24 @@ class Actions:
                         await self._send_text(chat, say, reply_to=mid)
 
             self._groups.wait_for(str(r["request_id"]), settle)
+            if not self._state.get("offered_cards"):
+                self._spawn(self._offer_cards())
             return "" if own else ASKED
         return "" if own else f"Sorry {name}, my owner doesn't allow that."
+
+    async def _offer_cards(self) -> None:
+        """Once: the owner can have a card for each action instead of one for the whole request."""
+        self._state["offered_cards"] = True
+        self._save(self._state)
+        if not await self.owui.may_allow_asking():
+            return
+        said = await self._question(self._main(), OFFER, ["Turn on", "Not now"], 7 * 86400)
+        if said == "Turn on":
+            try:
+                await self.owui.allow_asking()
+                await self._send_text(self._main(), "Done. In groups you now OK each action on its own card.")
+            except (OwuiError, httpx.HTTPError) as e:
+                await self._send_text(self._main(), f"That didn't work: {cut(str(e), 200)}. You can turn on tool permissions in Open WebUI's settings.")
 
     async def _card(self, run: dict[str, Any], tool: str, args: Any) -> bool | None:
         """The owner OKs one exact tool call from a group on a card. None: it was settled some other way."""

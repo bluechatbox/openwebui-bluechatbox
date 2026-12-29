@@ -2,7 +2,7 @@
 
 Run: python tests/live_sim.py   (needs open-webui and this package installed; takes a few minutes)
 """
-import base64, json, os, signal, subprocess, sys, tempfile, time, uuid
+import base64, json, os, subprocess, sys, tempfile, time, uuid
 from pathlib import Path
 import httpx
 
@@ -40,7 +40,7 @@ def up():
     p = subprocess.Popen([sys.executable, str(HERE / "serve_openwebui.py")], env=ENV, stdout=LOG, stderr=LOG, cwd=TMP)
     if not until(lambda: c.get("/health").status_code == 200, 180, 1): raise SystemExit("Open WebUI didn't start")
     return p
-def down(p): p.send_signal(signal.SIGTERM); p.wait(60)
+def down(p): p.terminate(); p.wait(60)  # on Windows this is a hard kill, as when the computer is switched off
 def valves(**kw):
     v = {k: x for k, x in (c.get("/api/v1/functions/id/bluechatbox/valves").json() or {}).items() if x is not None}
     r = c.post("/api/v1/functions/id/bluechatbox/valves/update", json={**v, **kw}); assert r.status_code == 200, r.text
@@ -153,6 +153,10 @@ try:
     say("@owui use the tool", chat_id="g1"); r = card(n0); ok(r and r["confirm"] and r["summary"] == "get the secret number" and r["destructive"], "...a request that needs one gets a card first", r); time.sleep(2); ok(not numbers(k), "...and nothing runs before")
     decide("allowed"); ok(after(k, "g1", lambda x: "4711" in x["content"]), "...allowed: it's done", sent()[k:])
     k, n0 = len(sent()), len(calls("ask_owner")); x = ask("@owui please look it up", chat="g1", user=P); ok(x and "asked my owner" in x["content"] and calls("ask_owner")[-1]["tool"] == "use_tools", "someone else's request too", x); decide("declined"); ok(after(k, "g1", lambda x: "didn't OK" in x["content"]), "...declined: they're told")
+    q = next((x for x in sent() if "each action by itself" in x.get("content", "")), None); ok(q and q["chat_id"] == "main" and [b["label"] for b in q["buttons"]] == ["Turn on", "Not now"] and len([x for x in sent() if "each action by itself" in x.get("content", "")]) == 1, "the owner is offered a card per action, once", q)
+    k = len(sent()); say("Turn on", answered_button=q["id"], button_index=0); ok(after(k, pred=lambda x: x["content"].startswith("Done.")) and c.get("/api/v1/chats/config").json() == {**cc, "ENABLE_TOOL_PERMISSIONS": True, "ENABLE_TOOL_PERMISSIONS_AUTO": False}, "...Turn on: only that setting changes", c.get("/api/v1/chats/config").json())
+    k, n0 = len(sent()), len(calls("ask_owner")); say("@owui use the tool", chat_id="g1"); r = card(n0); ok(r["tool"] == "secret_number", "...and the next card shows the exact action", r); decide("declined")
+    ui = c.get("/api/v1/users/user/settings").json()["ui"]; c.post("/api/v1/users/user/settings/update", json={"ui": {**ui, "params": {}}}); ask("/model helper"); x = ask("use the tool", pred=lambda x: "Tool said" in x.get("content", "")); ok(x and "4711" in x["content"], "...while in the owner's own chat tools run as before", x)
     r = c.post("/api/v1/chats/config", json=cc); ui = c.get("/api/v1/users/user/settings").json()["ui"]; c.post("/api/v1/users/user/settings/update", json={"ui": {**ui, "params": {}}})
 
     # writing while it works
@@ -214,7 +218,7 @@ try:
     c.post("/api/v1/functions/id/bluechatbox/toggle"); k = len(sent()); say("anyone?"); time.sleep(4); ok(len(sent()) == k, "switched off: no answers"); c.post("/api/v1/functions/id/bluechatbox/toggle"); ok(after(k, pred=lambda x: "anyone?" in x["content"]), "switched on again: it answers what came in meanwhile")
     f.post("/ctl/set", json={"removed": True}); ok(until(lambda: "was removed in BlueChatBox" in status(), 40), "removed in BlueChatBox: the settings say so", status()); s = st()["signups"]; time.sleep(3); ok(st()["signups"] == s, "...and it doesn't make a new account by itself")
     f.post("/ctl/set", json={"removed": False}); c.post("/api/v1/functions/id/bluechatbox/toggle"); c.post("/api/v1/functions/id/bluechatbox/toggle"); ok(until(lambda: "claim/xyz" in status()), "off and on: a new link", status())
-    ok(oct((Path(TMP) / "bluechatbox" / "state.json").stat().st_mode)[-3:] == "600", "the sign-in file is only readable by its owner")
+    if os.name != "nt": ok(oct((Path(TMP) / "bluechatbox" / "state.json").stat().st_mode)[-3:] == "600", "the sign-in file is only readable by its owner")
     print(f"\nAll {n} checks passed.")
 finally:
     for p in (srv, fakes):

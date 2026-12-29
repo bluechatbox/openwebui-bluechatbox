@@ -12,9 +12,8 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -22,32 +21,74 @@ jobs:
           python-version: "3.12"
       - name: Build, and check the versions match
         run: |
-          pip install build uv
+          pip install build
           python -m build
           V=$(sed -nE 's/^VERSION = "(.+)"/\1/p' open_webui_bluechatbox/client.py)
           grep -q "^version: $V$" function/bluechatbox.py
           grep -q "\"open_webui_bluechatbox\", \"$V\"" function/bluechatbox.py
           if [ "${GITHUB_REF_TYPE}" = tag ]; then test "$GITHUB_REF_NAME" = "v$V"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  test:
+    needs: [build]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
       - name: Install Open WebUI
         run: |
-          sudo apt-get update && sudo apt-get install -y ffmpeg
+          if [ "$RUNNER_OS" = Windows ]; then choco install -y --no-progress ffmpeg; else sudo apt-get update && sudo apt-get install -y ffmpeg; fi
+          pip install uv
           uv pip install --system open-webui pip --extra-index-url https://download.pytorch.org/whl/cpu
       - name: Installing it as a person would
         run: python tests/install_sim.py
       - name: In a real Open WebUI
         run: |
           pip install --force-reinstall --no-deps dist/*.whl
-          python tests/live_sim.py
           python tests/e2e_sim.py
           python tests/limits_sim.py
-      - uses: actions/upload-artifact@v4
+          python tests/live_sim.py
+
+  docker:
+    name: In Open WebUI's own Docker image
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
           name: dist
-          path: dist/
+          path: dist
+      - run: |
+          docker run --rm -v "$PWD":/w -w /tmp --entrypoint bash ghcr.io/open-webui/open-webui:main -c '
+            set -e
+            pip install -q /w/dist/*.whl
+            python /w/tests/e2e_sim.py
+            python /w/tests/live_sim.py'
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test]
+    needs: [test, docker]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:

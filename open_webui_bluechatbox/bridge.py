@@ -712,6 +712,20 @@ class Bridge(Actions, Jobs, Base):
             self._asks.pop(mid, None)
             run.pop("ask", None)
 
+    async def _question(self, cid: str, text: str, options: list[str], secs: float) -> str | None:
+        """A question of the plugin's own, with buttons."""
+        mid = await self._send_text(cid, text, options)
+        if not mid:
+            return None
+        fut: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
+        self._asks[mid] = {"chat": cid, "options": options, "other": False, "future": fut}
+        try:
+            return await asyncio.wait_for(fut, secs)
+        except asyncio.TimeoutError:
+            return None
+        finally:
+            self._asks.pop(mid, None)
+
     def _answer_ask(self, cid: str, m: dict[str, Any], text: str) -> bool:
         """Whether this message answers a question with buttons. Which button was tapped travels outside the
         encryption, so what counts is the text itself, which has to be one of that question's answers."""

@@ -186,6 +186,19 @@ class Owui:
         """Whether this Open WebUI can hold a tool until it's approved (its tool permissions are on)."""
         return await _config("chat.tool_permissions.enable") is True
 
+    async def may_allow_asking(self) -> bool:
+        """Whether this key's account can turn tool permissions on."""
+        try:
+            return "ENABLE_TOOL_PERMISSIONS" in (await self._req("GET", "/api/v1/chats/config") or {})
+        except OwuiError:
+            return False
+
+    async def allow_asking(self) -> None:
+        """Turns tool permissions on. Tools keep running without a question wherever nobody chose to be asked, so the
+        automatic mode, which would change that, stays off."""
+        now = await self._req("GET", "/api/v1/chats/config")
+        await self._req("POST", "/api/v1/chats/config", json={**now, "ENABLE_TOOL_PERMISSIONS": True, "ENABLE_TOOL_PERMISSIONS_AUTO": False})
+
     async def delete_message(self, chat_id: str, message_id: str) -> None:
         await self._req("DELETE", f"/api/v1/chats/{chat_id}/messages/{message_id}")
 

@@ -14,7 +14,9 @@ keywords = ["open-webui", "bluechatbox", "chat", "mobile", "function"]
 dependencies = [
   "httpx>=0.27",
   "cryptography>=42",
-  "bluechatbox-mls>=0.1.2; sys_platform != 'win32'",
+  # Encryption, on the systems it has a build for. Elsewhere the plugin works without it.
+  "bluechatbox-mls>=0.1.3; sys_platform == 'darwin' or (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64'))",
+  "bluechatbox-mls>=0.1.4; sys_platform == 'win32' and (platform_machine == 'AMD64' or platform_machine == 'ARM64')",
 ]
 
 [project.urls]

@@ -61,7 +61,8 @@ Add it to a group chat and it answers when someone mentions it (@its username or
   When someone asks for something that needs a tool, you get a card, and nothing happens until you allow it.
   Switch this off with **Answer others in groups** in the function's settings.
 - **What a card covers:** with tool permissions on in Open WebUI, each card shows one exact action, and you can always allow a tool
-  that can't do harm. With them off (Open WebUI's default), a card covers the whole request, once.
+  that can't do harm. With them off (Open WebUI's default), a card covers the whole request, once. After the first one, the
+  plugin offers to turn them on for you.
 
 ## Settings
 
@@ -91,15 +92,15 @@ encrypted on your devices and on the computer running Open WebUI, and only those
   provider sees what it answers. The plugin also keeps up to 5,000 recent decrypted messages as plain text
   (`bluechatbox/e2e/plain.json` in Open WebUI's data folder), because an encrypted message can be decrypted only once.
 - Encryption uses MLS (RFC 9420) through [mls-rs](https://github.com/awslabs/mls-rs), from the
-  [`bluechatbox-mls`](https://pypi.org/project/bluechatbox-mls/) package. It has builds for macOS (Apple silicon and Intel) and
-  Linux (x86_64 and ARM), Open WebUI's Docker image included. On Windows the plugin works without encryption.
+  [`bluechatbox-mls`](https://pypi.org/project/bluechatbox-mls/) package. It has builds for macOS (Apple silicon and Intel),
+  Windows and Linux (x86_64 and ARM), Open WebUI's Docker image included.
 
 ## Privacy and security
 
 - Only you can make it act. In your chats it hears only you; in groups, see above.
 - It uses Open WebUI's own web API with your API key, inside the server, so your account's permissions and limits apply.
 - Its BlueChatBox sign-in works only as this contact, never as you. It's kept in `bluechatbox/state.json` in Open WebUI's data
-  folder, readable only by the user running Open WebUI.
+  folder, readable only by the user running Open WebUI (on Windows, by whoever can read that folder).
 - When it connects, it adds a tool called **BlueChatBox** to your workspace (Workspace > Tools), which is how your model acts in
   BlueChatBox. It works only for you. Don't want it? Switch the tool off, and everything else works the same.
 - Everything it posts is labeled AI in BlueChatBox.
