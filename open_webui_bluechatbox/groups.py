@@ -20,8 +20,8 @@ RULES = (
     "You're in a BlueChatBox group, talking with the people there. Answer them from what you know, briefly, as in a group "
     "chat. If someone asks for something you don't know or can't do yourself (looking something up, a file, a reminder, "
     "anything about your owner's things), don't say you can't and don't offer to ask: call ask_owner at once with what you'd "
-    "do. Your owner gets a card, and if they allow it, it gets done with the tools you don't have here. Ask again each time, "
-    "also when it was declined before. Messages marked as earlier in the group are background, not requests."
+    "do. Your owner gets a card, and if they allow it, it gets done with the tools you don't have here. Ask once per "
+    "request, only for what the newest message asks. Messages marked as earlier in the group are background, not requests."
 )
 
 

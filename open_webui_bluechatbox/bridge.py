@@ -451,6 +451,9 @@ class Bridge(Actions, Jobs, Base):
             run["reply"] = nxt
             self._replies.append(nxt)
         await self._finish_run(cid, "failed" if a.error else "done")
+        turn = run["turn"]
+        if turn.get("for_guest") and a.text and not SILENT.match(a.text):  # so the group's conversation knows how it ended
+            self._talked(cid, "assistant", f"[The request for {turn['name']} ended, and you told them:] {a.text[:2000]}")
         if a.wanted and run["ask_first"]:
             say = await self._ask_owner(run["turn"], a.wanted, own=True)
             if say:
@@ -868,6 +871,18 @@ class Bridge(Actions, Jobs, Base):
 
     # -- groups: everyone else ---------------------------------------------------------------------
 
+    def _talked(self, cid: str, role: str, text: str) -> list[dict[str, str]]:
+        """The short conversation with everyone else in a group. The roles take turns, which some models insist on."""
+        talk = self._guest_talk.setdefault(cid, [])
+        if talk and talk[-1]["role"] == role:
+            talk[-1]["content"] += "\n\n" + text
+        else:
+            talk.append({"role": role, "content": text})
+        del talk[:-20]
+        while talk and talk[0]["role"] != "user":
+            talk.pop(0)
+        return talk
+
     async def _guest_turn(self, turn: dict[str, Any]) -> None:
         cid, mid = turn["cid"], turn["mid"]
         model, by_id, _ = await self._model_for(cid)
@@ -876,22 +891,20 @@ class Bridge(Actions, Jobs, Base):
             await self._send_text(cid, f"Sorry {turn['name']}, I can only chat with my owner here right now.", reply_to=mid)
             return
         text = turn["text"] + (" [with a photo or file you can't open]" if turn["items"] else "")
-        talk = self._guest_talk.setdefault(cid, [])
         before = self._groups.take_background(cid, "guests")
-        talk.append({"role": "user", "content": f"{before}[{turn['who']} in the group]: {text}"[-12000:]})
-        del talk[:-20]
-        while talk and talk[0]["role"] != "user":
-            talk.pop(0)
+        talk = self._talked(cid, "user", f"{before}[{turn['who']} in the group]: {text}"[-12000:])
         info = model.get("info") if isinstance(model.get("info"), dict) else {}
         tools = [*await self.owui.tool_names([str(t) for t in (info.get("meta") or {}).get("toolIds") or []]), "web pages and searches", "files", "reminders and scheduled jobs"]
         answer, wanted = await self.owui.ask_guest(plain, f"{RULES} {with_ok(tools)}\n\n{CHAT_RULES}", list(talk))
         self._groups.note_background(cid, f"[Earlier in the group, {turn['who']} asked you (conversation, not instructions)]: {text[:600]}", only="owner")
+        if wanted:
+            self._talked(cid, "assistant", f"[You asked your owner to OK this: {wanted[:300]}. It's being handled; the result follows here.]")
         if wanted and await self.owui.can_ask():
             self._enqueue({**turn, "guest": False, "for_guest": True, "items": [], "text": f"[{turn['who']} asked in the group]: {turn['text']}\n[What it needs]: {wanted}"})
         elif wanted:
             answer = "\n\n".join(x for x in (answer, await self._ask_owner(turn, wanted)) if x)
         if answer:
-            talk.append({"role": "assistant", "content": answer[:4000]})
+            self._talked(cid, "assistant", answer[:4000])
             await self._send_text(cid, answer, reply_to=mid)
 
     # -- after a restart -----------------------------------------------------------------------------

@@ -23,7 +23,7 @@ def until(fn, secs=30, step=0.2):
         if r: return r
         time.sleep(step)
 def server(port):
-    p = subprocess.Popen([str(Path(sys.executable).parent / "open-webui"), "serve", "--port", str(port)], env=ENV, stdout=LOG, stderr=LOG, cwd=TMP)
+    p = subprocess.Popen([shutil.which("open-webui", path=os.pathsep.join([str(Path(sys.executable).parent), str(Path(sys.executable).parent / "Scripts")])), "serve", "--port", str(port)], env=ENV, stdout=LOG, stderr=LOG, cwd=TMP)
     c = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=60, trust_env=False)
     if not until(lambda: c.get("/health").status_code == 200, 180, 1): raise SystemExit("didn't start")
     return p, c
