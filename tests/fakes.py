@@ -39,6 +39,11 @@ async def mcp(r: Request):
     elif n == "edit_message": S["sent"][a["message_id"]].update(edits=S["sent"][a["message_id"]]["edits"] + 1, **a); out = {"edited": True}
     elif n == "delete_message": S["sent"].pop(a["message_id"], None)
     elif n == "read_messages": out = {"messages": [{**m, "author": "Koala", "author_user_id": m["sender"]["user_id"], "from_owner": m["sender"]["user_id"] == "owner"} for m in S["msgs"] if m["chat_id"] == a["chat_id"]]}
+    elif n == "new_chat":
+        cid = f"new{len(chats)}"; chats[cid] = {"chat_id": cid, "is_main": False, "title": a["title"]}; out = {"chat_id": cid}
+    elif n == "create_poll": out = {"message": {"id": "poll1"}}
+    elif n == "search_messages": out = {"results": [{"message_id": "m7", "content": "the needle", "author": "Koala"}]}
+    elif n == "ask_owner": out = {"decision": S.get("decision", "pending"), "request_id": "rq1"}
     elif n == "wait_for_messages":
         end = time.time() + min(4, a.get("timeout_seconds", 4)); cur = a.get("after_seq_by_chat") or {}
         while True:
@@ -72,6 +77,11 @@ async def models(): return {"object": "list", "data": [{"id": "toy", "object": "
 async def sn(): return seen
 @m.post("/v1/audio/transcriptions")
 async def stt(): return {"text": "words from the voice note"}
+SOUND = {}
+@m.post("/v1/audio/speech")
+async def tts(r: Request): SOUND.setdefault("said", []).append((await r.json())["input"]); return Response(open(sys.argv[1], "rb").read(), media_type="audio/mpeg")
+@m.get("/said")
+async def said(): return SOUND.get("said", [])
 @m.post("/v1/chat/completions")
 async def comp(r: Request):
     q = await r.json(); seen.append(q); ms = q["messages"]; last = txt([x for x in ms if x["role"] == "user"][-1]["content"]); n = len([x for x in ms if x["role"] == "user"])
@@ -83,13 +93,19 @@ async def comp(r: Request):
     if "draw" in last: t += " ![pic](data:image/png;base64," + PNG + ")"
     if "long story" in last: t = " ".join(f"word{i}" for i in range(400))
     if "very long text" in last: t = "\n\n".join(f"Paragraph {i}: " + "lorem ipsum dolor " * 12 for i in range(45))
-    if tool: t = "Tool said: " + txt(ms[-1]["content"])[:200]
+    if tool: t = "Tool said: " + txt(ms[-1]["content"])[:400]
+    if tool and "[SILENT]" in t and "quietly" in last: t = "[SILENT]"
+    if "please look it up" in last and not tool and any(x["function"]["name"] == "ask_owner" for x in q.get("tools") or []) and not q.get("stream"):
+        return {"id": "x", "object": "chat.completion", "model": q["model"], "choices": [{"index": 0, "message": {"role": "assistant", "content": None, "tool_calls": [{"id": "o1", "type": "function", "function": {"name": "ask_owner", "arguments": json.dumps({"request": "look up the secret number"})}}]}, "finish_reason": "tool_calls"}]}
     if not q.get("stream"): return {"id": "x", "object": "chat.completion", "model": q["model"], "choices": [{"index": 0, "message": {"role": "assistant", "content": t}, "finish_reason": "stop"}]}
     async def g():
         names = [x["function"]["name"] for x in q.get("tools") or []]
         if not tool and "use the tool" in last and names:
             yield chunk({"content": "Let me check. "}); await asyncio.sleep(0.3)
             yield chunk({"tool_calls": [{"index": 0, "id": "c" + uuid.uuid4().hex[:8], "type": "function", "function": {"name": "secret_number", "arguments": json.dumps({"why": "asked"})}}]}); yield chunk({}, "tool_calls"); yield "data: [DONE]\n\n"; return
+        call = re.search(r"call:(\w+) (\{.*\})", last, re.S)
+        if not tool and call:
+            yield chunk({"tool_calls": [{"index": 0, "id": "k" + uuid.uuid4().hex[:8], "type": "function", "function": {"name": call.group(1), "arguments": call.group(2)}}]}); yield chunk({}, "tool_calls"); yield "data: [DONE]\n\n"; return
         if not tool and "read it" in last and "view_file" in names:  # as a real model does with an attached file
             fid = re.search(r'id="([0-9a-f-]{36})"', last).group(1)
             yield chunk({"tool_calls": [{"index": 0, "id": "f" + uuid.uuid4().hex[:8], "type": "function", "function": {"name": "view_file", "arguments": json.dumps({"file_id": fid})}}]}); yield chunk({}, "tool_calls"); yield "data: [DONE]\n\n"; return

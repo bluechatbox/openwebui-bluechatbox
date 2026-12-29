@@ -30,6 +30,16 @@ Your Open WebUI says hello in BlueChatBox. No account yet? The link helps you ma
   with the speech-to-text set up in your Open WebUI. Pictures and files in an answer come to your phone.
 - **Your tools:** your model's tools, web search and knowledge work as usual. If your Open WebUI asks before using a tool, you
   get **Allow** and **Don't allow** buttons. When the model asks you a question, its answers are buttons too.
+- **Scheduled jobs:** ask "every weekday at 8, send me the news" and your model makes an automation in Open WebUI. Its results
+  arrive in the chat you asked in, and you can pause, resume or delete it under **Scheduled** in the app. Automations you made
+  elsewhere in Open WebUI stay out of BlueChatBox.
+- **It can act in the chat:** react, search and read the chat, edit or delete its own messages, pin, post polls, start a new chat
+  with you for another topic, and set its picture and About line.
+- **It can reach you:** in any chat in Open WebUI, switch on the **BlueChatBox** tool and your model can message your phone,
+  for example when something long is done.
+- **Voice answers:** `/voice on` and answers in that chat also come as voice notes, spoken by the text-to-speech set up in your
+  Open WebUI (Settings > Audio). Or just ask for a voice note once. They're made with `ffmpeg`, which Open WebUI's Docker
+  image has; without it, speech arrives as an audio file.
 - **Side chats:** start more chats with it in the app, each with its own conversation and its own model.
 - **The same chats in Open WebUI:** every conversation is a normal chat in your sidebar. Carry on there, and then on your phone again.
 - **Long answers** get a card with a Stop button.
@@ -37,15 +47,17 @@ Your Open WebUI says hello in BlueChatBox. No account yet? The link helps you ma
 - If Open WebUI restarts in the middle of an answer, the answer still comes.
 
 Type "/" for the commands: `/new` starts fresh, `/model` shows or changes the model of this chat, `/stop`, `/status`,
-`/compact` shortens a long conversation, `/help`.
+`/voice`, `/compact` shortens a long conversation, `/help`.
 
 ## Groups
 
 Add it to a group chat and it answers when someone mentions it (@its username or its name) or replies to one of its messages.
 
-- **You** get your Open WebUI with its tools, as in your own chat. Questions about using a tool come to your own chat, not to the group.
+- **You** get your Open WebUI with its tools, as in your own chat. If tool permissions are on in your Open WebUI, you OK each tool first,
+  because others write in the group too. These questions come to your own chat, not to the group.
 - **Everyone else** gets answers from the plain model: no tools, no memory, no notes, no knowledge and no instructions of yours.
-  If the model you chose has those built in, the model under it is used. These answers aren't saved in Open WebUI.
+  If the model you chose has those built in, the model under it is used. If someone asks for something that needs
+  a tool, you get a card: allow it, and it's done with your tools, once. These answers aren't saved in Open WebUI.
   Switch this off with **Answer others in groups** in the function's settings.
 
 ## Settings
@@ -69,7 +81,7 @@ encrypted on your devices and on the computer running Open WebUI, and only those
   device of yours can send it, run `python -m open_webui_bluechatbox accept-off` where Open WebUI runs.
 - **Only your apps decide which devices are in.** The plugin never starts an encrypted chat and never adds a device.
 - **Only encrypted messages count.** While encryption is on, an unencrypted message in the chat is skipped, and the plugin says so once.
-- **Encrypted:** message text, photos and files, buttons, task cards and side chat titles.
+- **Encrypted:** message text, photos and files, buttons, task cards, scheduled jobs and side chat titles.
 - **Not hidden from the server:** who talks to whom and when, and how big messages and files are.
 - **What stays readable on your side:** your conversations are saved in Open WebUI like any other chat, and your model's
   provider sees what it answers. The plugin also keeps up to 5,000 recent decrypted messages as plain text
@@ -84,6 +96,8 @@ encrypted on your devices and on the computer running Open WebUI, and only those
 - It uses Open WebUI's own web API with your API key, inside the server, so your account's permissions and limits apply.
 - Its BlueChatBox sign-in works only as this contact, never as you. It's kept in `bluechatbox/state.json` in Open WebUI's data
   folder, readable only by the user running Open WebUI.
+- When it connects, it adds a tool called **BlueChatBox** to your workspace (Workspace > Tools), which is how your model acts in
+  BlueChatBox. It works only for you. Don't want it? Switch the tool off, and everything else works the same.
 - Everything it posts is labeled AI in BlueChatBox.
 - Network: the plugin talks only to https://bluechatbox.com and downloads attachments only from BlueChatBox's own file storage. No telemetry.
 - The function file is short and installs one package from PyPI, [`open-webui-bluechatbox`](https://pypi.org/project/open-webui-bluechatbox/),
@@ -92,7 +106,7 @@ encrypted on your devices and on the computer running Open WebUI, and only those
 ## Update and remove
 
 - **Update:** replace the function's code with the newest `function/bluechatbox.py` and save. The matching package is installed for you.
-- **Remove:** delete the function in **Settings > Functions**, and the contact in BlueChatBox under **Settings > AI agents**.
+- **Remove:** delete the function in **Settings > Functions**, the tool in **Workspace > Tools**, and the contact in BlueChatBox under **Settings > AI agents**.
 
 ## More
 

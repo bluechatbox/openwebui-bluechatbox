@@ -62,7 +62,7 @@ PLAIN_SKIP_NOTICE = (
 )
 # What the owner does in the app that reaches the agent as events. In an encrypted chat with the owner these
 # count only when the owner's device sent them encrypted ("owner.action").
-OWNER_ACTIONS = ("task.stop", "chat.deleted", "chat.cleared", "settings.changed", "reaction")
+OWNER_ACTIONS = ("task.stop", "chat.deleted", "chat.cleared", "settings.changed", "reaction", "job.pause", "job.resume", "job.delete")
 
 
 class _Log:
@@ -140,6 +140,12 @@ class Base:
         raise NotImplementedError
 
     async def _reset_chat(self, chat: str) -> None:
+        raise NotImplementedError
+
+    async def _job_event(self, kind: str, job_id: str, move_to: Any) -> None:
+        raise NotImplementedError
+
+    async def _pause_jobs_of(self, chat: str) -> None:
         raise NotImplementedError
 
     def _removed_by_owner(self) -> BcbAuthError:
@@ -615,6 +621,9 @@ class Base:
         if kind == "task.stop":
             await self._stop_task(str(ev.get("message_id") or ""), str(ev.get("task_id") or ""))
             return
+        if kind in ("job.pause", "job.resume", "job.delete"):
+            await self._job_event(kind, str(ev.get("job_id") or ""), ev.get("move_to_chat_id"))
+            return
         if kind == "chat.created" and cid:
             self._chats[cid] = {"chat_id": cid, "is_main": False, "title": ev.get("title") or "",
                                 "created_by": ev.get("created_by"), "branched_from": ev.get("branched_from")}
@@ -643,6 +652,7 @@ class Base:
             side["context"].pop(cid, None)
             for k in [k for k, v in side["asks"].items() if (v or {}).get("chat") == cid]:
                 side["asks"].pop(k, None)
+            await self._pause_jobs_of(cid)
         elif kind == "chat.cleared" and cid:
             await self._reset_chat(cid)
         elif kind == "settings.changed":

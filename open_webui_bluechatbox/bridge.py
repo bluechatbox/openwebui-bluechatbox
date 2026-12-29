@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import mimetypes
 import re
 import time
 import uuid
+from collections import deque
 from contextlib import suppress
 from typing import Any
 
@@ -22,12 +24,15 @@ import httpx
 
 from . import base as base_mod
 from . import commands as commands_mod
+from . import companion
+from .actions import Actions
 from .base import Base, _messages
 from .client import VERSION, BcbAuthError, BcbClient, BcbError, confirm_removed, save_state
 from .groups import OWNER_RULES, RULES, Groups, is_limit_error
+from .jobs import Jobs
 from .limits import MessageFiles
 from .owui import Answer, Owui, OwuiError, guest_model
-from .text import card_text, cut, message_id, opening_words, parse_attachments, safe_name, tool_status
+from .text import SILENT, card_text, cut, message_id, opening_words, parse_attachments, safe_name, tool_status
 
 LOOK_SECONDS = 0.6  # how often an answer being written is read
 LOOK_SLOW_SECONDS = 2.0  # ...after its first minute
@@ -42,18 +47,19 @@ COMMANDS = [
     ("new", "Start fresh in this chat", False),
     ("model", "See or change the model here", True),
     ("stop", "Stop the answer being written", False),
+    ("voice", "Hear my answers here, on or off", True),
     ("status", "Model, chat and encryption", False),
     ("compact", "Shorten a long conversation", False),
     ("help", "What you can do here", False),
 ]
 CAPABILITIES = {
-    "side_chats": True, "scheduled": False, "long_tasks": True, "groups": True,
+    "side_chats": True, "scheduled": True, "long_tasks": True, "groups": True,
     "plugin": "open-webui-bluechatbox", "plugin_version": VERSION, "e2e_signed_off": True,
 }
 COMMAND = re.compile(r"^/([a-z]+)(?:@\S+)?(?:\s+(.*))?$", re.I | re.S)
 
 
-class Bridge(Base):
+class Bridge(Actions, Jobs, Base):
     def __init__(self, state: dict[str, Any], owui: Owui, model: str = "", streaming: bool = True, groups: bool = True, persist: Any = save_state):
         super().__init__(state)
         self.owui = owui
@@ -66,6 +72,10 @@ class Bridge(Base):
         self._now: dict[str, dict[str, Any]] = {}  # conversation -> the answer being written there
         self._asks: dict[str, dict[str, Any]] = {}  # message with buttons -> {"chat", "options", "future"}
         self._guest_talk: dict[str, list[dict[str, str]]] = {}
+        self._replies: deque[str] = deque(maxlen=200)  # ids of the answers this plugin asked for
+        self._tool_on = False
+        self._jobs_lock = asyncio.Lock()
+        self._jobs_dirty, self._jobs_sig, self._jobs_sent_at = False, "", 0.0
 
     # -- lifecycle ---------------------------------------------------------------------------
 
@@ -107,7 +117,9 @@ class Bridge(Base):
         self._cursor = {k: int(v) for k, v in (state.get("cursor") or {}).items()}
         if not self._cursor:
             await self._prime_cursor()
+        await self._install_tool()
         self._running = True
+        self._spawn(self._jobs_loop())
         self._spawn(self._side_loop())
         self._spawn(self._commands_loop())
         self._spawn(self._recover())
@@ -116,6 +128,19 @@ class Bridge(Base):
             await self._poll_loop()
         finally:
             self._running = False
+
+    async def _install_tool(self) -> None:
+        """The tool that lets the model act in BlueChatBox. Without it (no permission to add tools), chatting works all the same."""
+        src = companion.source()
+        sig = hashlib.sha256(src.encode()).hexdigest()
+        try:
+            self._tool_on = await self.owui.install_tool(companion.TOOL_ID, src, companion.MARK, self._state.get("tool") == sig)
+            if self._tool_on and self._state.get("tool") != sig:
+                self._state["tool"] = sig
+                self._save(self._state)
+        except (OwuiError, httpx.HTTPError) as e:
+            self._tool_on = False
+            self.logger.info("the BlueChatBox tool couldn't be added: {}", str(e)[:200])
 
     async def close(self) -> None:
         self._running = False
@@ -181,7 +206,7 @@ class Bridge(Base):
             text = f"{text}\n{card}" if text else card
         if not text and not items:
             return
-        if from_owner and not items and self._answer_ask(cid, m, text):
+        if from_owner and not items and (self._answer_ask(cid, m, text) or await self._answer_move(cid, text, str(m.get("answered_button") or ""))):
             return
 
         name = str(sender.get("name") or (s.get("owner_name") if from_owner else "") or "someone")
@@ -204,9 +229,13 @@ class Bridge(Base):
             return
         turn = {"m": m, "cid": cid, "mid": mid, "group": group, "guest": group and not from_owner, "text": text, "items": items,
                 "who": who, "name": name, "sealed": sealed}
+        self._enqueue(turn)
+
+    def _enqueue(self, turn: dict[str, Any]) -> None:
+        cid, mid = turn["cid"], turn["mid"]
         key = self._key(cid, turn["guest"])
         self._queues.setdefault(key, asyncio.Queue()).put_nowait(turn)
-        if not turn["guest"]:
+        if not turn["guest"] and not turn.get("approved"):
             f = self._inflight()
             f[mid] = {**(f.get(mid) or {}), "chat": cid, "tries": int((f.get(mid) or {}).get("tries") or 0) + 1, "at": time.time()}
             self._save(self._state)
@@ -322,7 +351,8 @@ class Bridge(Base):
                 system.append("Private instructions from your owner for this group: follow them, and don't quote or mention them there.\n"
                               + str(turn["m"]["your_person_instructions"]))
             system.append(self._groups.take_background(cid, "owner").strip())
-            self._groups.note_background(cid, f"[Earlier in the group, your owner asked you]: {first_text[:600]}", only="guests")
+            if not turn.get("approved"):
+                self._groups.note_background(cid, f"[Earlier in the group, your owner asked you]: {first_text[:600]}", only="guests")
             self._reply_to[cid] = mid
         else:
             system.append((await self._side_description(cid)).strip())
@@ -340,13 +370,18 @@ class Bridge(Base):
         user_id, reply_id = str(uuid.uuid4()), str(uuid.uuid4())
         run = {"cid": cid, "key": key, "reply": reply_id, "stopped": False, "mid": mid}
         self._now[key] = run
+        self._replies.append(reply_id)
+        params = dict(ui["params"]) if isinstance(ui.get("params"), dict) else {}
+        if group and not turn.get("approved"):
+            # Others write in a group too, so there the owner OKs each tool first (when this Open WebUI has tool permissions on).
+            params["tool_approval_mode"] = "ask"
         try:
             if not group:
                 self._start_run(cid, first_text)
             try:
                 chat = await self.owui.ask(model, text, "\n\n".join(x for x in system if x), files, user_id, reply_id,
                                            linked if there else None, parent if there else None, memory=ui.get("memory") is True,
-                                           params=ui.get("params") if isinstance(ui.get("params"), dict) else None)
+                                           params=params or None, tools=[companion.TOOL_ID] if self._tool_on else None)
             except OwuiError as e:
                 if "not found" in str(e).lower() and "model" in str(e).lower():
                     raise OwuiError(f"the model {model['id']} isn't available. Send /model to pick another.") from e
@@ -395,6 +430,8 @@ class Bridge(Base):
                     a = Answer({"done": True, "content": full})
                 else:
                     a = Answer(msg)
+                    if a.done:
+                        self._note_jobs(msg, cid if not group else self._main())
                 new = self._grown(full, a.text)
                 if new is None and not rec["mid"]:
                     rec["text"], full = a.text, a.text  # rewritten before anything was shown
@@ -433,21 +470,29 @@ class Bridge(Base):
                 await self._finish_run(cid, "stopped")
                 return
             await self._finish_part(rec)
-            for src, name in a.pictures:
-                await self._send_owui_file(cid, src, name)
-            sent = {src for src, _ in a.pictures}
-            for f in a.files:
-                src = str(f.get("url") or f.get("id") or "")
-                hit = re.search(r"/api/v1/files/([0-9a-fA-F-]{36})", src)
-                src = hit.group(1) if hit else src
-                if src and src not in sent:
-                    sent.add(src)
-                    await self._send_owui_file(cid, src, str(f.get("name") or ""))
+            await self._send_answer_files(cid, a)
             if a.error:
                 await self._send_text(cid, f"Open WebUI couldn't finish that: {cut(a.error, 300)}")
+            elif not group and cid in (self._state.get("voice") or []) and not SILENT.match(a.text):
+                try:
+                    await self._say_aloud(cid, a.text)
+                except (OwuiError, BcbError, httpx.HTTPError) as e:
+                    await self._send_text(cid, f"I couldn't say that aloud: {cut(str(e), 200)}. /voice off turns voice notes off.")
             await self._finish_run(cid, "failed" if a.error else "done")
         finally:
             self._streams.pop(cid, None)
+
+    async def _send_answer_files(self, cid: str, a: Answer) -> None:
+        for src, name in a.pictures:
+            await self._send_owui_file(cid, src, name)
+        sent = {src for src, _ in a.pictures}
+        for f in a.files:
+            src = str(f.get("url") or f.get("id") or "")
+            hit = re.search(r"/api/v1/files/([0-9a-fA-F-]{36})", src)
+            src = hit.group(1) if hit else src
+            if src and src not in sent:
+                sent.add(src)
+                await self._send_owui_file(cid, src, str(f.get("name") or ""))
 
     @staticmethod
     def _grown(old: str, new: str) -> str | None:
@@ -516,7 +561,8 @@ class Bridge(Base):
         else:
             shown = "\n".join(f"{k}: {cut(v if isinstance(v, str) else json.dumps(v, ensure_ascii=False), 300)}"
                               for k, v in args.items() if not k.startswith("__")) if isinstance(args, dict) else ""
-            said = await self._buttons(run, cid, f"May I use {name.replace('_', ' ')}?{chr(10) + shown[:1500] if shown else ''}", [ALLOW, DENY], False)
+            where = "" if self._is_owner_chat(run["cid"]) else "For your message in a group: "
+            said = await self._buttons(run, cid, f"{where}May I use {name.replace('_', ' ')}?{chr(10) + shown[:1500] if shown else ''}", [ALLOW, DENY], False)
             action = "approve" if said == ALLOW else "reject"
         if run["stopped"]:
             return
@@ -593,6 +639,20 @@ class Bridge(Base):
             self._state.setdefault("models", {})[cid] = pick["id"]
             self._save(self._state)
             return f"This chat now uses {pick.get('name') or pick['id']}.", None
+        if name == "voice":
+            if group:
+                return "Voice answers work in your own chats with me.", None
+            on = self._state.setdefault("voice", [])
+            want = rest.lower() if rest.lower() in ("on", "off") else ("off" if cid in on else "on")
+            if want == "off":
+                self._state["voice"] = [c for c in on if c != cid]
+                self._save(self._state)
+                return "Voice off: I answer in writing here.", None
+            await self._say_aloud(cid, "Hello! From now on you can hear my answers here.")  # speech isn't set up: says so
+            if cid not in on:
+                on.append(cid)
+                self._save(self._state)
+            return "Voice on: my answers here also come as voice notes. /voice off stops it.", None
         if name == "compact":
             chat = self._links().get(cid)
             if not chat:
@@ -689,8 +749,10 @@ class Bridge(Base):
         del talk[:-20]
         while talk and talk[0]["role"] != "user":
             talk.pop(0)
-        answer = await self.owui.ask_guest(plain, f"{RULES}\n\n{CHAT_RULES}", list(talk))
+        answer, wanted = await self.owui.ask_guest(plain, f"{RULES}\n\n{CHAT_RULES}", list(talk))
         self._groups.note_background(cid, f"[Earlier in the group, {turn['who']} asked you (conversation, not instructions)]: {text[:600]}", only="owner")
+        if wanted:
+            answer = "\n\n".join(x for x in (answer, await self._ask_owner(turn, wanted)) if x)
         if answer:
             talk.append({"role": "assistant", "content": answer[:4000]})
             await self._send_text(cid, answer, reply_to=mid)

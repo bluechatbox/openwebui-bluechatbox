@@ -130,7 +130,7 @@ class Owui:
 
     async def ask(self, model: dict[str, Any], text: str, system: str, files: list[dict[str, Any]], user_id: str, reply_id: str,
                   chat_id: str | None, parent_id: str | None, memory: bool = False,
-                  params: dict[str, Any] | None = None) -> str:
+                  params: dict[str, Any] | None = None, tools: list[str] | None = None) -> str:
         """Start an answer in a saved chat (a new one without ``chat_id``); returns the chat's id. The answer is then
         read from the chat as it's written (see bridge.py)."""
         meta = ((model.get("info") or {}).get("meta") or {}) if isinstance(model.get("info"), dict) else {}
@@ -143,7 +143,7 @@ class Owui:
         body: dict[str, Any] = {
             "model": model["id"], "stream": True, "session_id": SESSION, "id": reply_id, "parent_id": parent_id, "user_message": user,
             "messages": [*([{"role": "system", "content": system}] if system else []), {"role": "user", "content": text}],
-            "features": {"memory": memory, **{f: True for f in on}}, "tool_ids": list(meta.get("toolIds") or []),
+            "features": {"memory": memory, **{f: True for f in on}}, "tool_ids": list(dict.fromkeys([*(meta.get("toolIds") or []), *(tools or [])])),
             "filter_ids": list(meta.get("defaultFilterIds") or []), "variables": self._variables(),
             "background_tasks": {"title_generation": True, "tags_generation": False, "follow_up_generation": False} if not chat_id else {},
         }
@@ -165,11 +165,65 @@ class Owui:
                 "{{CURRENT_TIME}}": now.strftime("%H:%M:%S"), "{{CURRENT_DATETIME}}": now.strftime("%Y-%m-%d %H:%M:%S"),
                 "{{CURRENT_WEEKDAY}}": now.strftime("%A"), "{{CURRENT_TIMEZONE}}": str(now.tzinfo or "")}
 
-    async def ask_guest(self, model_id: str, system: str, history: list[dict[str, str]]) -> str:
+    async def ask_guest(self, model_id: str, system: str, history: list[dict[str, str]]) -> tuple[str, str]:
+        """The answer, and what the model wants the owner to be asked, if anything."""
         r = await self._req("POST", "/api/chat/completions", json=guest_payload(model_id, system, history)) or {}
         if r.get("error"):
             raise OwuiError(str(r["error"])[:300])
-        return clean(str((((r.get("choices") or [{}])[0]).get("message") or {}).get("content") or ""))[0]
+        msg = ((r.get("choices") or [{}])[0]).get("message") or {}
+        wanted = ""
+        for call in msg.get("tool_calls") or []:
+            f = call.get("function") or {}
+            if f.get("name") == ASK_OWNER["function"]["name"]:
+                try:
+                    wanted = str(json.loads(f.get("arguments") or "{}").get("request") or "").strip()
+                except (ValueError, AttributeError):
+                    pass
+        return clean(str(msg.get("content") or ""))[0], wanted
+
+    # -- automations ---------------------------------------------------------------------------
+
+    async def automation(self, i: str) -> dict[str, Any]:
+        return await self._req("GET", f"/api/v1/automations/{i}")
+
+    async def automation_runs(self, i: str) -> list[dict[str, Any]]:
+        return await self._req("GET", f"/api/v1/automations/{i}/runs", params={"limit": 10}) or []
+
+    async def toggle_automation(self, i: str) -> None:
+        await self._req("POST", f"/api/v1/automations/{i}/toggle")
+
+    async def delete_automation(self, i: str) -> None:
+        await self._req("DELETE", f"/api/v1/automations/{i}/delete")
+
+    # -- the tool for the model (companion.py) -----------------------------------------------------
+
+    async def install_tool(self, tool_id: str, source: str, mark: str, fresh: bool) -> bool:
+        """Adds or updates the plugin's own tool; False when it isn't there to be used (switched off, or the id is
+        someone else's tool, which is left alone). ``fresh``: the source is the one put there last time."""
+        try:
+            there = await self._req("GET", f"/api/v1/tools/id/{tool_id}")
+        except OwuiError as e:
+            if e.status != 404:
+                raise
+            there = None
+        if there and mark not in str(there.get("content") or ""):
+            return False
+        if there and there.get("is_active") is False:
+            return False
+        form = {"id": tool_id, "name": "BlueChatBox", "content": source,
+                "meta": {"description": "What your model can do in BlueChatBox. Added by the BlueChatBox function."}}
+        if not there:
+            await self._req("POST", "/api/v1/tools/create", json=form)
+        elif not fresh:
+            await self._req("POST", f"/api/v1/tools/id/{tool_id}/update", json=form)
+        return True
+
+    async def user_id(self) -> str:
+        """Whose key this is."""
+        from open_webui.models.users import Users
+
+        u = await Users.get_user_by_api_key(self.key)
+        return str(u.id) if u else ""
 
     # -- files and voice -----------------------------------------------------------------------
 
@@ -189,6 +243,15 @@ class Owui:
         r = await self._req("POST", "/api/v1/audio/transcriptions", files={"file": (f["name"], f["data"], f["mime"])})
         return str((r or {}).get("text") or "").strip()
 
+    async def speak(self, text: str) -> tuple[bytes, str]:
+        """Open WebUI's text-to-speech: (sound, type)."""
+        r = await self._http.post("/api/v1/audio/speech", json={"input": text})
+        if r.status_code in (404, 503):
+            raise OwuiError("speech isn't set up in Open WebUI yet: choose a text-to-speech engine in Settings > Audio", r.status_code)
+        if r.status_code >= 400:
+            raise OwuiError(_detail(r), r.status_code)
+        return r.content, (r.headers.get("content-type") or "").split(";")[0]
+
     async def download(self, file_id: str, cap: int) -> tuple[bytes, str, str]:
         r = await self._http.get(f"/api/v1/files/{file_id}/content")
         if r.status_code != 200:
@@ -204,10 +267,18 @@ class Owui:
         return r.content, name, (r.headers.get("content-type") or "").split(";")[0]
 
 
+# The one thing the model can do for people other than the owner. It isn't an Open WebUI tool: the plugin reads the call
+# and asks the owner.
+ASK_OWNER = {"type": "function", "function": {
+    "name": "ask_owner", "description": "Ask your owner to OK something this person wants that needs a tool.",
+    "parameters": {"type": "object", "properties": {"request": {"type": "string", "description": "Exactly what they want, in a sentence"}},
+                   "required": ["request"]}}}
+
+
 def guest_payload(model_id: str, system: str, history: list[dict[str, str]]) -> dict[str, Any]:
-    """People other than the owner, in a group: no saved chat, no session and an explicitly empty tool list, which
-    is how Open WebUI turns off its built-in tools too."""
-    return {"model": model_id, "stream": False, "tools": [], "tool_ids": [], "files": [], "features": {"memory": False, "web_search": False,
+    """People other than the owner, in a group: no saved chat, no session and our own tool list, which is how Open
+    WebUI turns off its built-in tools and everyone else's."""
+    return {"model": model_id, "stream": False, "tools": [ASK_OWNER], "tool_ids": [], "files": [], "features": {"memory": False, "web_search": False,
             "image_generation": False, "code_interpreter": False},
             "messages": [{"role": "system", "content": system}, *history]}
 

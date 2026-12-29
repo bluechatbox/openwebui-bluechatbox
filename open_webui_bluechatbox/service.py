@@ -209,11 +209,12 @@ class Service:
                 if not is_connected_state(state):
                     state = await self._connect(owui, state)
                 await self._say(f"Connected to {state.get('owner_name') or 'you'} as \"{state.get('agent_name')}\".")
-                bridge = Bridge(state, owui, self.s.model, self.s.streaming, self.s.groups)
+                bridge = _running["bridge"] = Bridge(state, owui, self.s.model, self.s.streaming, self.s.groups)
                 try:
                     wait = 5.0
                     await bridge.run()
                 finally:
+                    _running.pop("bridge", None)
                     await bridge.close()
             except asyncio.CancelledError:
                 raise
@@ -295,6 +296,18 @@ class Service:
 # -- called by the function file -----------------------------------------------------------------
 
 _ATTR = "bluechatbox_service"
+_running: dict[str, Bridge] = {}
+
+
+async def use_tool(op: str, args: dict[str, Any], user: dict[str, Any], metadata: dict[str, Any]) -> str:
+    """A call from the BlueChatBox tool (companion.py). Always a text for the model."""
+    bridge = _running.get("bridge")
+    if not bridge:
+        return "BlueChatBox isn't connected right now."
+    try:
+        return await bridge.tool_request(op, args, user, metadata)
+    except (BcbError, OwuiError, httpx.HTTPError, ValueError, TypeError) as e:
+        return f"That didn't work: {str(e)[:300]}"
 
 
 async def restart(app: Any, settings: Settings, report: Any = None, active: Any = None) -> None:

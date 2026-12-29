@@ -2,14 +2,14 @@
 
 Run: python tests/live_sim.py   (needs open-webui and this package installed; takes a few minutes)
 """
-import base64, json, os, signal, subprocess, sys, tempfile, time
+import base64, json, os, signal, subprocess, sys, tempfile, time, uuid
 from pathlib import Path
 import httpx
 
 HERE = Path(__file__).resolve().parent; TMP = tempfile.mkdtemp(); n = 0
 ENV = {**os.environ, "DATA_DIR": TMP, "WEBUI_SECRET_KEY": "test-only-" + "x" * 40, "HF_HUB_OFFLINE": "1", "ENABLE_OLLAMA_API": "false", "ENABLE_API_KEYS": "true",
        "OPENAI_API_BASE_URL": "http://127.0.0.1:9101/v1", "OPENAI_API_KEY": "x", "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost",
-       "BLUECHATBOX_BASE_URL": "http://127.0.0.1:9100", "AUDIO_STT_ENGINE": "openai", "AUDIO_STT_OPENAI_API_BASE_URL": "http://127.0.0.1:9101/v1", "AUDIO_STT_OPENAI_API_KEY": "x", "AUDIO_STT_MODEL": "whisper", "RAG_EMBEDDING_ENGINE": "openai",
+       "BLUECHATBOX_BASE_URL": "http://127.0.0.1:9100", "AUDIO_STT_ENGINE": "openai", "AUDIO_STT_OPENAI_API_BASE_URL": "http://127.0.0.1:9101/v1", "AUDIO_STT_OPENAI_API_KEY": "x", "AUDIO_STT_MODEL": "whisper", "AUDIO_TTS_OPENAI_API_BASE_URL": "http://127.0.0.1:9101/v1", "AUDIO_TTS_OPENAI_API_KEY": "x", "RAG_EMBEDDING_ENGINE": "openai",
        "ENABLE_TOOL_PERMISSIONS": "true", "BYPASS_EMBEDDING_AND_RETRIEVAL": "true"}
 f = httpx.Client(base_url="http://127.0.0.1:9100", timeout=30, trust_env=False); mod = httpx.Client(base_url="http://127.0.0.1:9101", timeout=30, trust_env=False)
 c = httpx.Client(base_url="http://127.0.0.1:9200", timeout=120, trust_env=False)
@@ -53,7 +53,8 @@ def filed(name, mime, data):
 def recording():
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=duration=2", f"{TMP}/v.m4a"], check=True); return Path(f"{TMP}/v.m4a").read_bytes()
 
-fakes = subprocess.Popen([sys.executable, str(HERE / "fakes.py")], stdout=LOG, stderr=LOG); srv = None
+subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=duration=3", f"{TMP}/s.mp3"], check=True)
+fakes = subprocess.Popen([sys.executable, str(HERE / "fakes.py"), f"{TMP}/s.mp3"], stdout=LOG, stderr=LOG); srv = None
 try:
     until(lambda: f.get("/ctl/state").status_code == 200); srv = up()
     r = c.post("/api/v1/auths/signup", json={"name": "Tony", "email": "tony@test.local", "password": "test-pass-1234"}).json(); c.headers["Authorization"] = "Bearer " + r["token"]
@@ -121,11 +122,64 @@ try:
     P = {"user_id": "anna", "name": "Anna", "username": "anna"}
     k = len(sent()); say("just chatting", chat_id="g1", user=P); time.sleep(2); ok(len(sent()) == k, "in a group it stays quiet unless addressed")
     x = ask("@owui what's up, use the tool", chat="g1", user=P); ok(x and "You said" in x["content"], "someone who mentions it is answered", x)
-    q = next(y for y in reversed(mod.get("/seen").json()) if "Anna" in json.dumps(y["messages"])); ok(not q.get("tools") and "just chatting" in json.dumps(q["messages"]), "...without any tools, knowing what was said before", q); ok(q["model"] == "toy", "...from the plain model")
+    q = next(y for y in reversed(mod.get("/seen").json()) if "Anna" in json.dumps(y["messages"])); ok([y["function"]["name"] for y in q["tools"]] == ["ask_owner"] and "just chatting" in json.dumps(q["messages"]), "...without any of the owner's tools, knowing what was said before", q); ok(q["model"] == "toy", "...from the plain model")
     ok(not any("Anna" in t["title"] for t in mychats()) and "fresh" not in json.dumps(q["messages"]), "...and nothing of the owner's chats")
     k = len(sent()); say("/model other-model", chat_id="g1", user=P); time.sleep(2); ok(len(sent()) == k, "others can't use the commands")
     x = ask("@owui hello from me", chat="g1"); ok(x and "hello from me" in x["content"], "the owner is answered there too", x)
     k = len(sent()); say("hi there", user=P); time.sleep(2); ok(len(sent()) == k, "a stranger in the owner's own chat is ignored")
+
+    ok("hello from me" in x["content"], "(the owner's group chat works)")
+    k = len(sent()); say("/model helper", chat_id="g1"); after(k, "g1"); k = len(sent()); say("@owui use the tool", chat_id="g1")
+    q = until(lambda: next((x for x in sent()[k:] if x.get("buttons")), None)); ok(q and q["chat_id"] == "main" and "in a group" in q["content"] and "secret number" in q["content"], "in a group, a tool for the owner needs their OK, asked in their own chat", sent()[k:])
+    say("Allow", answered_button=q["id"], button_index=0); ok(after(k, "g1", lambda x: "4711" in x["content"]), "...then it goes on in the group", sent()[k:])
+    k = len(sent()); x = ask("@owui please look it up", chat="g1", user=P); ok(x and "asked my owner" in x["content"], "someone else's request for a tool goes to the owner", sent()[k:])
+    r = calls("ask_owner")[-1]; ok(r["requester_id"] == "anna" and "secret number" in r["summary"] and r["destructive"], "...as a card saying who wants what", r); time.sleep(1); ok(not any("4711" in x.get("content", "") for x in sent()[k:]), "...and nothing runs before")
+    f.post("/ctl/event", json={"type": "action.decided", "request_id": "rq1", "decision": "denied"}); ok(after(k, "g1", lambda x: "didn't OK" in x["content"]), "not allowed: they're told")
+    x = ask("@owui please look it up", chat="g1", user=P); k = len(sent()); f.post("/ctl/event", json={"type": "action.decided", "request_id": "rq1", "decision": "allowed"})
+    ok(after(k, "g1", lambda x: "Your owner OK'd" in x["content"]), "allowed: it's done with the owner's tools", sent()[k:])
+    ui = c.get("/api/v1/users/user/settings").json()["ui"]; c.post("/api/v1/users/user/settings/update", json={"ui": {**ui, "params": {}}})
+
+    # what the model can do in BlueChatBox
+    do = lambda op, a, **kw: ask(f"call:bluechatbox_{op} {json.dumps(a)}", pred=lambda x: "Tool said" in x.get("content", ""), **kw)
+    t = c.get("/api/v1/tools/id/bluechatbox"); ok(t.status_code == 200 and len(t.json()["specs"]) == 16, "the BlueChatBox tool is in Open WebUI", t.text[:300])
+    x = do("react", {"emoji": "🎉"}); ok(x and "Reacted" in x["content"] and calls("react_to_message")[-1]["emoji"] == "🎉", "it reacts to the message", x)
+    x = do("read", {"limit": 3}); ok(x and "messages" in x["content"], "...reads the chat", x); x = do("search", {"query": "needle"}); ok(x and "the needle" in x["content"], "...searches it", x)
+    x = do("pin", {"message_id": "a1"}); ok(x and calls("pin_message")[-1] == {"message_id": "a1"}, "...pins", x); x = do("edit", {"message_id": "a1", "text": "better"}); ok(x and "Edited" in x["content"], "...edits its messages", x)
+    x = do("poll", {"question": "Lunch?", "options": ["Soup", "Rice"], "duration_hours": 2}); ok(x and calls("create_poll")[-1]["options"] == ["Soup", "Rice"] and calls("create_poll")[-1]["ends_after"] == "4h", "...posts a poll", x)
+    x = do("set_about", {"about": "Hi"}); ok(x and calls("set_about")[-1]["about"] == "Hi", "...sets its About line", x); x = do("set_title", {"title": "Trip"}, chat="side", side_chat=True); ok(x and calls("set_chat_title")[-1] == {"chat_id": "side", "title": "Trip"}, "...names a side chat", x)
+    k = len(sent()); say("quietly call:bluechatbox_new_chat " + json.dumps({"title": "Trip plans", "first_message": "Where to?"})); q = until(lambda: next((x for x in sent()[k:] if x.get("buttons")), None))
+    ok(q and "Trip plans" in q["content"], "a new chat is asked for first", sent()[k:]); time.sleep(3); ok(len(sent()) == k + 1, "...and nothing else is said", sent()[k:])
+    say("Move", answered_button=q["id"], button_index=0); ok(until(lambda: calls("new_chat")) and calls("new_chat")[-1]["first_message"] == "Where to?" and calls("new_chat")[-1]["approval_message_id"] == q["id"], "Move: it starts")
+    def outside(text):
+        u, a = str(uuid.uuid4()), str(uuid.uuid4())
+        r = c.post("/api/chat/completions", json={"model": "toy", "stream": True, "session_id": "x", "tool_ids": ["bluechatbox"], "messages": [{"role": "user", "content": text}], "id": a, "parent_id": None, "user_message": {"id": u, "role": "user", "content": text, "childrenIds": [a], "parentId": None, "models": ["toy"]}, "features": {}, "background_tasks": {}})
+        assert r.status_code == 200, r.text
+    k = len(sent()); outside('call:bluechatbox_send {"text": "the download is done"}'); ok(after(k, pred=lambda x: x["content"] == "the download is done"), "from a chat in Open WebUI it can message the owner's phone", sent()[k:])
+    k = len(calls("react_to_message")); outside('call:bluechatbox_react {"emoji": "x"}'); time.sleep(2); ok(len(calls("react_to_message")) == k, "...and nothing more than that")
+
+    # voice notes from the model
+    k = len(sent()); x = ask("/voice on"); ok(x and "set up" in x["content"], "/voice says when speech isn't set up", x)
+    cfg = c.get("/api/v1/audio/config").json(); cfg["tts"]["ENGINE"] = "openai"; r = c.post("/api/v1/audio/config/update", json=cfg); ok(r.status_code == 200, "(speech set up)", r.text[:500])
+    k = len(sent()); x = ask("/voice on", pred=lambda x: "Voice on" in x.get("content", "")); v = next((y for y in sent()[k:] if y.get("filename")), None); ok(x and v and v["filename"] == "Voice note 0:03.m4a" and v["mime_type"] == "audio/mp4", "/voice on: a voice note says hello", sent()[k:])
+    k = len(sent()); say("tell me **aloud** https://a.b/c"); v = until(lambda: next((y for y in sent()[k:] if y.get("filename")), None)); ok(v and any("tell me aloud" in y.get("content", "").replace("*", "") for y in sent()[k:]), "answers come in writing and aloud"); ok("**" not in mod.get("/said").json()[-1] and "https" not in mod.get("/said").json()[-1], "...without markup and links")
+    x = ask("/voice off"); k = len(sent()); ask("quiet"); time.sleep(2); ok(len(sent()) == k + 1, "/voice off")
+    k = len(sent()); say("quietly call:bluechatbox_voice_note " + json.dumps({"text": "Good morning"})); ok(until(lambda: any(y.get("filename") for y in sent()[k:])) and mod.get("/said").json()[-1] == "Good morning", "asked for one, the model sends a voice note"); time.sleep(3); ok(len(sent()) == k + 1, "...and doesn't write it too", sent()[k:])
+
+    # scheduled jobs
+    ok(until(lambda: calls("set_capabilities")[-1]["scheduled"]), "BlueChatBox shows the Scheduled list for it")
+    auto = lambda name, new, **kw: ask("call:manage_automation " + json.dumps({"method": "create", "automation": {"name": name, "action": {"type": "prompt", "prompt": f"say {name}", "new_chat": new}, "triggers": [{"type": "schedule", "rrule": "DTSTART:20270104T080000\nRRULE:FREQ=WEEKLY;BYDAY=MO"}]}}), pred=lambda x: "Tool said" in x.get("content", ""), **kw)
+    x = auto("Weekly plan", True); ok(x and "success" in x["content"], "asked in BlueChatBox, the model makes an automation", x)
+    jobs = lambda: (calls("report_scheduled_jobs") or [{"jobs": []}])[-1]["jobs"]; j = until(lambda: jobs() and jobs()[0], 30); ok(j and j["title"] == "Weekly plan" and j["schedule"] == "Every Monday at 08:00" and not j["paused"] and j["next_run_at"].startswith("2027-01-04"), "...and it shows in the app's Scheduled list", calls("report_scheduled_jobs"))
+    run = lambda i: c.post(f"/api/v1/automations/{i}/run"); k = len(sent()); r = run(j["job_id"]); ok(r.status_code == 200, "(it runs)", r.text); x = after(k, pred=lambda x: "say Weekly plan" in x["content"], secs=40); ok(x and x["content"].startswith("⏰ *Weekly plan*"), "its result arrives in BlueChatBox", sent()[k:])
+    time.sleep(12); ok(len([y for y in sent()[k:] if "Weekly plan" in y["content"]]) == 1, "...once"); ask("what did you post?"); q = mod.get("/seen").json()[-1]; ok("just posted this here" in json.dumps(q["messages"]), "...and the model knows about it")
+    x = auto("Side job", False, chat="side", side_chat=True); s = until(lambda: next((y for y in jobs() if y["title"] == "Side job"), None)); ok(s and s["chat_id"] == "side", "one made in a side chat belongs there", jobs())
+    k = len(sent()); run(s["job_id"]); ok(after(k, "side", lambda x: "say Side job" in x["content"], 40), "...and reports there", sent()[k:]); x = ask("next", chat="side", side_chat=True); ok(x and "next" in x["content"], "...and the chat goes on", x)
+    f.post("/ctl/event", json={"type": "job.pause", "job_id": j["job_id"]}); ok(until(lambda: next((y for y in jobs() if y["job_id"] == j["job_id"]), {}).get("paused")), "pausing from the app"); ok(not c.get(f"/api/v1/automations/{j['job_id']}").json()["is_active"], "...pauses it in Open WebUI")
+    f.post("/ctl/event", json={"type": "job.resume", "job_id": j["job_id"]}); ok(until(lambda: c.get(f"/api/v1/automations/{j['job_id']}").json()["is_active"]), "resuming too")
+    f.post("/ctl/event", json={"type": "chat.deleted", "chat_id": "side"}); ok(until(lambda: next((y for y in jobs() if y["title"] == "Side job"), {}).get("paused")), "its chat deleted: the job is paused", jobs())
+    f.post("/ctl/event", json={"type": "job.resume", "job_id": s["job_id"], "move_to_chat_id": "main"}); ok(until(lambda: "chat_id" not in next((y for y in jobs() if y["title"] == "Side job"), {"chat_id": 1})), "...and can be moved to another chat", jobs())
+    f.post("/ctl/event", json={"type": "job.delete", "job_id": s["job_id"]}); ok(until(lambda: c.get(f"/api/v1/automations/{s['job_id']}").status_code == 404), "deleting from the app deletes it"); c.delete(f"/api/v1/automations/{j['job_id']}/delete"); ok(until(lambda: jobs() == [], 30), "deleted in Open WebUI: it leaves the list", jobs())
+    other = c.post("/api/v1/automations/create", json={"name": "Private", "data": {"triggers": [], "action": {"type": "prompt", "prompt": "say private", "model_id": "toy"}}}).json(); k = len(sent()); run(other["id"]); time.sleep(12); ok(not any("private" in y.get("content", "") for y in sent()[k:]) and jobs() == [], "automations made elsewhere stay out of BlueChatBox")
 
     # going on in Open WebUI, chats deleted there, restarts and outages
     x = ask("first"); link = json.loads((Path(TMP) / "bluechatbox" / "state.json").read_text())["openwebui_chats"]["main"]; c.delete(f"/api/v1/chats/{link}")
