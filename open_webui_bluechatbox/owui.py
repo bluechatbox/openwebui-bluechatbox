@@ -7,6 +7,7 @@ request with that key: the owner's permissions, model access and limits apply.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from datetime import datetime
@@ -15,8 +16,17 @@ from typing import Any
 import httpx
 
 SESSION = "bluechatbox"
+HOST = "open-webui.internal"
 _DETAILS = re.compile(r"<details\b[^>]*>.*?</details>\s*", re.S | re.I)
 _IMAGE = re.compile(r"!\[([^\]]*)\]\(((?:https?://[^)\s]*)?/api/v1/files/([0-9a-fA-F-]{36})/content[^)\s]*|data:image/[^)\s]+)\)")
+
+
+def _not_ours(r: logging.LogRecord) -> bool:
+    """httpx logs every request; the plugin's calls inside the server would fill Open WebUI's log."""
+    return HOST not in r.getMessage()
+
+
+logging.getLogger("httpx").addFilter(_not_ours)
 
 
 class OwuiError(Exception):
@@ -39,7 +49,7 @@ class Owui:
         self.key = api_key
         self._http = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
-            base_url="http://open-webui.internal",
+            base_url=f"http://{HOST}",
             headers={"Authorization": f"Bearer {api_key}", "User-Agent": "open-webui-bluechatbox"},
             timeout=httpx.Timeout(600.0),
         )
