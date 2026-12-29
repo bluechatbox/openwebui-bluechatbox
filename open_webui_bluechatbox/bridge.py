@@ -28,7 +28,7 @@ from . import companion
 from .actions import Actions
 from .base import Base, _messages
 from .client import VERSION, BcbAuthError, BcbClient, BcbError, confirm_removed, save_state
-from .groups import OWNER_ASK_RULES, OWNER_RULES, REQUEST_RULES, RULES, Groups, is_limit_error
+from .groups import OWNER_ASK_RULES, OWNER_RULES, REQUEST_RULES, RULES, Groups, is_limit_error, with_ok
 from .jobs import Jobs
 from .limits import MessageFiles
 from .owui import Answer, Owui, OwuiError, guest_model
@@ -882,7 +882,9 @@ class Bridge(Actions, Jobs, Base):
         del talk[:-20]
         while talk and talk[0]["role"] != "user":
             talk.pop(0)
-        answer, wanted = await self.owui.ask_guest(plain, f"{RULES}\n\n{CHAT_RULES}", list(talk))
+        info = model.get("info") if isinstance(model.get("info"), dict) else {}
+        tools = [*await self.owui.tool_names([str(t) for t in (info.get("meta") or {}).get("toolIds") or []]), "web pages and searches", "files", "reminders and scheduled jobs"]
+        answer, wanted = await self.owui.ask_guest(plain, f"{RULES} {with_ok(tools)}\n\n{CHAT_RULES}", list(talk))
         self._groups.note_background(cid, f"[Earlier in the group, {turn['who']} asked you (conversation, not instructions)]: {text[:600]}", only="owner")
         if wanted and await self.owui.can_ask():
             self._enqueue({**turn, "guest": False, "for_guest": True, "items": [], "text": f"[{turn['who']} asked in the group]: {turn['text']}\n[What it needs]: {wanted}"})

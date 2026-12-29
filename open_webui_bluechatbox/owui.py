@@ -233,6 +233,21 @@ class Owui:
     async def delete_automation(self, i: str) -> None:
         await self._req("DELETE", f"/api/v1/automations/{i}/delete")
 
+    async def tool_names(self, ids: list[str]) -> list[str]:
+        """The names of some tools, with what they're for."""
+        if not ids:
+            return []
+        try:
+            rows = await self._req("GET", "/api/v1/tools/") or []
+        except OwuiError:
+            return []
+        out = []
+        for t in rows:
+            if t.get("id") in ids and t.get("is_active") is not False:
+                about = re.sub(r"\s+", " ", str((t.get("meta") or {}).get("description") or "")).strip()
+                out.append(f"{t.get('name')} ({about[:120]})" if about else str(t.get("name")))
+        return out[:20]
+
     # -- the tool for the model (companion.py) -----------------------------------------------------
 
     async def install_tool(self, tool_id: str, source: str, mark: str, fresh: bool) -> bool:

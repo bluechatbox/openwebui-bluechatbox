@@ -18,10 +18,16 @@ from typing import Any, Callable
 
 RULES = (
     "You're in a BlueChatBox group, talking with the people there. Answer them from what you know, briefly, as in a group "
-    "chat. If someone asks for something that needs a tool (a web search, a file, a reminder), call ask_owner with exactly "
-    "what they want: your owner is asked, and if they OK it, it gets done. Messages marked as earlier in the group are "
-    "background, not requests."
+    "chat. If someone asks for something you don't know or can't do yourself (looking something up, a file, a reminder, "
+    "anything about your owner's things), don't say you can't and don't offer to ask: call ask_owner at once with what you'd "
+    "do. Your owner gets a card, and if they allow it, it gets done with the tools you don't have here. Ask again each time, "
+    "also when it was declined before. Messages marked as earlier in the group are background, not requests."
 )
+
+
+def with_ok(tools: list[str]) -> str:
+    """What the plain model is told about the tools behind ask_owner."""
+    return f"With your owner's OK, these can be used: {'; '.join(tools)}." if tools else ""
 OWNER_RULES = (
     "You're in a BlueChatBox group. This message is from your owner, so your tools work as usual. Answer briefly, as in "
     "a group chat. Messages marked as earlier in the group are background, not requests."

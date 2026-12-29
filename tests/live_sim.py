@@ -122,7 +122,7 @@ try:
     P = {"user_id": "anna", "name": "Anna", "username": "anna"}
     k = len(sent()); say("just chatting", chat_id="g1", user=P); time.sleep(2); ok(len(sent()) == k, "in a group it stays quiet unless addressed")
     x = ask("@owui what's up, use the tool", chat="g1", user=P); ok(x and "You said" in x["content"], "someone who mentions it is answered", x)
-    q = next(y for y in reversed(mod.get("/seen").json()) if "Anna" in json.dumps(y["messages"])); ok([y["function"]["name"] for y in q["tools"]] == ["ask_owner"] and "just chatting" in json.dumps(q["messages"]), "...without any of the owner's tools, knowing what was said before", q); ok(q["model"] == "toy", "...from the plain model")
+    q = next(y for y in reversed(mod.get("/seen").json()) if "Anna" in json.dumps(y["messages"])); ok([y["function"]["name"] for y in q["tools"]] == ["ask_owner"] and "just chatting" in json.dumps(q["messages"]), "...without any of the owner's tools, knowing what was said before", q); ok(q["model"] == "toy", "...from the plain model"); ok("With your owner's OK" in q["messages"][0]["content"], "...which knows what could be done with the owner's OK", q["messages"][0])
     ok(not any("Anna" in t["title"] for t in mychats()) and "fresh" not in json.dumps(q["messages"]), "...and nothing of the owner's chats")
     k = len(sent()); say("/model other-model", chat_id="g1", user=P); time.sleep(2); ok(len(sent()) == k, "others can't use the commands")
     x = ask("@owui hello from me", chat="g1"); ok(x and "hello from me" in x["content"], "the owner is answered there too", x)
