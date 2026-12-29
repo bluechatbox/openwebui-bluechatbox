@@ -309,7 +309,7 @@ class Owui:
 # and asks the owner.
 ASK_OWNER = {"type": "function", "function": {
     "name": "ask_owner", "description": "Ask your owner to OK something this person wants that needs a tool.",
-    "parameters": {"type": "object", "properties": {"request": {"type": "string", "description": "Exactly what they want, in a sentence"}},
+    "parameters": {"type": "object", "properties": {"request": {"type": "string", "description": "What you'd do, starting with a verb, such as: look up flights to Denver for Friday"}},
                    "required": ["request"]}}}
 
 

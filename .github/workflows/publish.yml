@@ -58,7 +58,7 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Windows ]; then choco install -y --no-progress ffmpeg; else sudo apt-get update && sudo apt-get install -y ffmpeg; fi
           pip install uv
-          uv pip install --system open-webui pip --extra-index-url https://download.pytorch.org/whl/cpu
+          uv pip install --system "open-webui>=0.14.3" pip --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match
       - name: Installing it as a person would
         run: python tests/install_sim.py
       - name: In a real Open WebUI
@@ -66,7 +66,7 @@ jobs:
           pip install --force-reinstall --no-deps dist/*.whl
           python tests/e2e_sim.py
           python tests/limits_sim.py
-          python tests/live_sim.py
+          LIVE_LOG="$RUNNER_TEMP/server.log" python tests/live_sim.py || { tail -60 "$RUNNER_TEMP/server.log"; exit 1; }
 
   docker:
     name: In Open WebUI's own Docker image
@@ -80,11 +80,11 @@ jobs:
           name: dist
           path: dist
       - run: |
-          docker run --rm -v "$PWD":/w -w /tmp --entrypoint bash ghcr.io/open-webui/open-webui:main -c '
+          docker run --rm -v "$PWD":/w -w /tmp -e PYTHONPATH=/app/backend -e LIVE_LOG=/tmp/server.log --entrypoint bash ghcr.io/open-webui/open-webui:main -c '
             set -e
             pip install -q /w/dist/*.whl
             python /w/tests/e2e_sim.py
-            python /w/tests/live_sim.py'
+            python /w/tests/live_sim.py || { tail -60 /tmp/server.log; exit 1; }'
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
