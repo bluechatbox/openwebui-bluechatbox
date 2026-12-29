@@ -2,7 +2,7 @@
 
 Run: python tests/live_sim.py   (needs open-webui and this package installed; takes a few minutes)
 """
-import base64, json, os, subprocess, sys, tempfile, time, uuid
+import base64, json, os, re, subprocess, sys, tempfile, time, uuid
 from pathlib import Path
 import httpx
 
@@ -87,7 +87,7 @@ try:
     ok(until(lambda: st()["sent"][card["id"]]["task"]["status"] == "stopped"), "...whose Stop button works"); ok(until(lambda: st()["sent"][mid["id"]].get("streaming_done")), "...the half answer stays, marked as finished")
     ok("word399" not in st()["sent"][mid["id"]]["content"], "...and the model really stopped"); x = ask("still ok?"); ok(x and "still ok?" in x["content"], "the next message is answered as usual", x)
     k = len(sent()); say("tell me a long story"); until(lambda: any(x.get("streaming") for x in sent()[k:])); say("/stop"); ok(after(k, pred=lambda x: x["content"] == "Stopped."), "/stop works too")
-    k = len(sent()); say("one"); say("two"); say("three"); ok(after(k, pred=lambda x: "said: three" in x["content"]) and [w for x in sent()[k:] for w in ("one", "two", "three") if f"said: {w} " in x["content"]] == ["one", "two", "three"], "messages sent quickly are answered in order", sent()[k:])
+    k = len(sent()); say("one"); say("two"); say("three"); ok(after(k, pred=lambda x: "three (" in x["content"]) and re.findall(r"\b(one|two|three)\b", " ".join(x["content"] for x in sent()[k:])) == ["one", "two", "three"], "messages sent quickly are answered in order", sent()[k:])
     k = len(sent()); say("a very long text please"); after(k, pred=lambda x: "Paragraph 44:" in x["content"], secs=60); parts = [x for x in sent()[k:] if x["content"].startswith("Paragraph")]
     ok(len(parts) >= 2 and all(len(x["content"]) <= 3900 for x in parts) and all(any(f"Paragraph {i}:" in x["content"] for x in parts) for i in range(45)), "a long answer continues in more messages, nothing lost", [len(x["content"]) for x in parts])
     x = ask("think first"); ok(x and "secret thoughts" not in x["content"] and "You said" in x["content"], "the model's thinking isn't posted", x)
@@ -145,6 +145,10 @@ try:
     decide("allowed"); ok(after(k, "g1", lambda x: "4711" in x["content"]), "allowed: it's done", sent()[k:])
     k, n0 = len(sent()), len(calls("ask_owner")); say("@owui please look it up", chat_id="g1", user=P); card(n0); decide("expired"); time.sleep(3); ok(not numbers(k) and len(sent()) >= k + 2, "not answered in time: it isn't done, and they hear back", sent()[k:])
     f.post("/ctl/set", json={"decision": "allowed"}); k = len(sent()); say("@owui please look it up", chat_id="g1", user=P); ok(after(k, "g1", lambda x: "4711" in x["content"]) and not any("asked my owner" in x["content"] for x in sent()[k:]), "always allowed by the owner: done at once", sent()[k:]); f.post("/ctl/set", json={"decision": "pending"})
+
+    k, n0 = len(sent()), len(calls("ask_owner")); say("@owui please look it up, and check with the owner", chat_id="g1", user=P); card(n0); decide("allowed"); q = until(lambda: next((x for x in sent()[k:] if x.get("buttons")), None))
+    ok(q and q["chat_id"] == "main" and q["content"].startswith("About Anna's request in the group: Post the number"), "the model's own question about someone's request goes to the owner, in their own chat", sent()[k:])
+    k = len(sent()); say("Post it", user=P, chat_id="g1"); time.sleep(2); ok(len(sent()) == k, "...only the owner can answer it"); say("Post it", answered_button=q["id"], button_index=0); x = after(k, "g1", lambda x: "Tool said" in x["content"]); ok(x and "Post it" in x["content"], "...and it goes on with their answer", sent()[k:])
 
     # groups, when Open WebUI can't hold a tool until it's approved
     cc = c.get("/api/v1/chats/config").json(); r = c.post("/api/v1/chats/config", json={**cc, "ENABLE_TOOL_PERMISSIONS": False}); ok(r.status_code == 200 and not c.get("/api/config").json()["features"]["enable_tool_permissions"], "(tool permissions off)", r.text[:300])

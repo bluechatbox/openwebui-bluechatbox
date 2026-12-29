@@ -663,14 +663,13 @@ class Bridge(Actions, Jobs, Base):
             args = {}
         await self._stop_typing(run["cid"])
         answers: dict[str, Any] | None = None
-        if name == "ask_user" and run["turn"].get("for_guest"):
-            action = "reject"
-        elif name == "ask_user":
+        if name == "ask_user":
             answers = {}
+            who = f"About {run['turn']['name']}'s request in the group: " if run["turn"].get("for_guest") else ""
             for q in args.get("questions") or []:
                 options = [str(o.get("label")) for o in q.get("options") or [] if o.get("label")]
                 lines = "".join(f"\n• {o['label']}: {o['description']}" for o in q.get("options") or [] if o.get("label") and o.get("description"))
-                said = await self._buttons(run, cid, f"{q.get('question') or 'Which one?'}{lines}", options, bool(q.get("allow_other", True)))
+                said = await self._buttons(run, cid, f"{who}{q.get('question') or 'Which one?'}{lines}", options, bool(q.get("allow_other", True)))
                 if said is None:
                     answers = None
                     break

@@ -106,6 +106,8 @@ async def comp(r: Request):
         if not tool and ("use the tool" in last or "What it needs" in last or "slow tool" in last) and names:
             yield chunk({"content": "Let me check. "}); await asyncio.sleep(0.3)
             yield chunk({"tool_calls": [{"index": 0, "id": "c" + uuid.uuid4().hex[:8], "type": "function", "function": {"name": "secret_number", "arguments": json.dumps({"why": "slow" if "slow tool" in last else "asked"})}}]}); yield chunk({}, "tool_calls"); yield "data: [DONE]\n\n"; return
+        if tool and "What it needs" in last and "check with the owner" in last and "4711" in txt(ms[-1]["content"]):
+            yield chunk({"tool_calls": [{"index": 0, "id": "s" + uuid.uuid4().hex[:8], "type": "function", "function": {"name": "ask_user", "arguments": json.dumps({"questions": [{"id": "share", "header": "Share", "question": "Post the number in the group?", "options": [{"label": "Post it", "description": "all see it"}, {"label": "Keep it", "description": "nobody does"}]}]})}}]}); yield chunk({}, "tool_calls"); yield "data: [DONE]\n\n"; return
         call = re.search(r"call:(\w+) (\{.*\})", last, re.S)
         if not tool and call:
             yield chunk({"tool_calls": [{"index": 0, "id": "k" + uuid.uuid4().hex[:8], "type": "function", "function": {"name": call.group(1), "arguments": call.group(2)}}]}); yield chunk({}, "tool_calls"); yield "data: [DONE]\n\n"; return

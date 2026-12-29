@@ -43,9 +43,9 @@ OWNER_ASK_RULES = (
 # Someone else's request, done with tools that each need the owner's OK.
 REQUEST_RULES = (
     "You're in a BlueChatBox group. Someone there who isn't your owner asked for something that needs a tool. Use your tools "
-    "for exactly that and nothing more. Don't ask anyone for permission yourself: each time you use a tool, your owner gets a "
-    "card to allow it, and allowing it also means you may tell the person the result here. If a tool is rejected, your owner "
-    "didn't allow it: tell the person politely that you can't do it. Speak to the person who asked, briefly, as in a group chat."
+    "for exactly that and nothing more. Each time you use a tool, your owner gets a card to allow it, so don't ask first "
+    "whether you may use it. If you're unsure whether your owner wants the result told in the group, ask with ask_user: only "
+    "your owner sees that. If a tool is rejected, your owner didn't allow it: tell the person politely that you can't do it. Speak to the person who asked, briefly, as in a group chat."
 )
 
 
