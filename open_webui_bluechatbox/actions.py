@@ -4,6 +4,7 @@ what someone else asked for in a group.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import re
@@ -12,10 +13,15 @@ from contextlib import suppress
 from typing import Any
 from urllib.parse import urlparse
 
+import httpx
+
 from .base import _messages
 from .client import BcbError
+from .groups import hints
 from .text import bcb_bullets, card_text, cut, message_id, parse_attachments, split_text
 from .voice import speakable, voice_note
+
+ASKED = "I've asked my owner. I'll do it once they OK it."
 
 
 class Actions:
@@ -83,18 +89,22 @@ class Actions:
             await self._send_text(cid, "I couldn't start the new chat, so let's carry on here.")
         return True
 
-    async def _ask_owner(self, turn: dict[str, Any], request: str) -> str:
-        """Someone in a group wants something that needs a tool: the owner gets a card. Returns what to tell them."""
+    async def _ask_owner(self, turn: dict[str, Any], request: str, own: bool = False) -> str:
+        """Something asked for in a group needs a tool, and this Open WebUI can't hold a single tool until it's approved: the
+        owner gets a card for the request as a whole. ``own``: the owner asked. Returns what to say in the group."""
         chat, mid, name = turn["cid"], turn["mid"], turn["name"]
         request = cut(request, 600)
         r = await self._client.call("ask_owner", {
             # The OK lets the model use any of its tools for this request, so it's marked as able to change things and
             # reach the internet: the owner can allow it once, never "always".
             "chat_id": chat, "requester_id": str((turn["m"].get("sender") or {}).get("user_id") or ""), "tool": "use_tools",
-            "destructive": True, "open_world": True, "summary": cut(f"{name}: {request}", 300),
+            "destructive": True, "open_world": True, "summary": cut(request if own else f"{name}: {request}", 300),
             "details": f"{turn['who']} asked in the group: \"{cut(turn['text'], 1500)}\"\nThe agent wants to: {request}"[:4000],
+            **({"confirm": True} if own else {}),
         })
         d = str((r or {}).get("decision") or "")
+        if d == "allowed" and own and (r or {}).get("reason") == "owner":  # a server that can't show a card to confirm on
+            return "I can't ask for your OK here right now. Please ask me in our own chat."
         if d == "allowed":
             self._approved_turn(turn, request)
             return ""
@@ -103,13 +113,55 @@ class Actions:
                 if ok is True:
                     self._approved_turn(turn, request)
                     return
-                why = "didn't get to that in time" if ok == "expired" else "didn't OK that"
-                with suppress(Exception):
-                    await self._send_text(chat, f"Sorry {name}, my owner {why}, so I can't do it.", reply_to=mid)
+                if own:
+                    say = "I didn't get your OK in time, so I left it." if ok == "expired" else ""
+                else:
+                    why = "didn't get to that in time" if ok == "expired" else "didn't OK that"
+                    say = f"Sorry {name}, my owner {why}, so I can't do it."
+                if say:
+                    with suppress(Exception):
+                        await self._send_text(chat, say, reply_to=mid)
 
             self._groups.wait_for(str(r["request_id"]), settle)
-            return "I've asked my owner. I'll do it once they OK it."
-        return f"Sorry {name}, my owner doesn't allow that."
+            return "" if own else ASKED
+        return "" if own else f"Sorry {name}, my owner doesn't allow that."
+
+    async def _card(self, run: dict[str, Any], tool: str, args: Any) -> bool | None:
+        """The owner OKs one exact tool call from a group on a card. None: it was settled some other way."""
+        turn, own = run["turn"], not run["turn"].get("for_guest")
+        chat = turn["cid"]
+        shown = f"{tool} {json.dumps(args, ensure_ascii=False, sort_keys=True)}"
+        if len(shown) > 4000:  # the owner has to be able to see all of it
+            return False
+        try:
+            r = await self._client.call("ask_owner", {
+                "chat_id": chat, "requester_id": str((turn["m"].get("sender") or {}).get("user_id") or ""), "tool": tool[:100],
+                "summary": cut(shown, 300), "details": shown, **hints(tool), **({"confirm": True} if own else {}),
+            }) or {}
+        except (BcbError, httpx.HTTPError) as e:  # can't be asked: then it isn't used
+            self.logger.warning("couldn't ask the owner: {}", str(e)[:200])
+            return False
+        if r.get("decision") == "allowed":
+            return not (own and r.get("reason") == "owner")
+        if r.get("decision") != "pending" or not r.get("request_id"):
+            return False
+        fut: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        self._groups.wait_for(str(r["request_id"]), lambda ok: None if fut.done() else fut.set_result(ok))
+        run["ask"] = fut
+        if not own and not run.get("told"):
+            run["told"] = True
+            await self._send_text(chat, ASKED, reply_to=turn["mid"])
+        ends = time.time() + 3900  # cards run out within an hour
+        try:
+            while time.time() < ends:
+                done, _ = await asyncio.wait({fut}, timeout=5)
+                if done:
+                    return fut.result() is True
+                if not await self._still_waiting(run):  # answered in Open WebUI instead
+                    return None
+            return False
+        finally:
+            run.pop("ask", None)
 
     def _approved_turn(self, turn: dict[str, Any], request: str) -> None:
         """What the owner just OK'd, done in the owner's conversation for that group, with the tools."""

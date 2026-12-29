@@ -44,6 +44,16 @@ def _detail(r: httpx.Response) -> str:
         return r.text[:300]
 
 
+async def _config(key: str) -> Any:
+    """One of Open WebUI's settings (its web API tells them only to a signed-in page, not to an API key)."""
+    try:
+        from open_webui.models.config import Config
+
+        return await Config.get(key)
+    except Exception:
+        return None
+
+
 class Owui:
     def __init__(self, app: Any, api_key: str):
         self.key = api_key
@@ -95,10 +105,7 @@ class Owui:
         if wanted in by_id:
             return by_id[wanted]
         ids = [str(x) for x in ui.get("models") or []]
-        try:
-            ids += str((await self._req("GET", "/api/config") or {}).get("default_models") or "").split(",")
-        except OwuiError:
-            pass
+        ids += str(await _config("ui.default_models") or "").split(",")
         return next((by_id[i.strip()] for i in ids if i.strip() in by_id), models[0] if models else None)
 
     # -- chats ---------------------------------------------------------------------------------
@@ -140,9 +147,11 @@ class Owui:
 
     async def ask(self, model: dict[str, Any], text: str, system: str, files: list[dict[str, Any]], user_id: str, reply_id: str,
                   chat_id: str | None, parent_id: str | None, memory: bool = False,
-                  params: dict[str, Any] | None = None, tools: list[str] | None = None) -> str:
+                  params: dict[str, Any] | None = None, tools: list[str] | None = None, ask_first: bool = False,
+                  join: bool = False) -> tuple[str, bool]:
         """Start an answer in a saved chat (a new one without ``chat_id``); returns the chat's id. The answer is then
-        read from the chat as it's written (see bridge.py)."""
+        read from the chat as it's written (see bridge.py). ``ask_first``: no tools, only a way to ask the owner.
+        ``join``: hand the message to the answer being written there, if it still is (then the second value is True)."""
         meta = ((model.get("info") or {}).get("meta") or {}) if isinstance(model.get("info"), dict) else {}
         caps = meta.get("capabilities") or {}
         # The code interpreter runs in the browser, so it can't be used from here.
@@ -157,6 +166,10 @@ class Owui:
             "filter_ids": list(meta.get("defaultFilterIds") or []), "variables": self._variables(),
             "background_tasks": {"title_generation": True, "tags_generation": False, "follow_up_generation": False} if not chat_id else {},
         }
+        if ask_first:
+            body.update(tools=[ASK_OWNER], tool_ids=[], features={"memory": memory, "web_search": False, "image_generation": False, "code_interpreter": False})
+        if join:
+            body["queue"] = True
         if params:  # the owner's own settings, as Open WebUI's page sends them (tool permissions among them)
             body["params"] = params
         if docs:
@@ -167,7 +180,14 @@ class Owui:
         cid = r.get("chat_id") or chat_id
         if not cid:
             raise OwuiError("Open WebUI didn't start an answer")
-        return str(cid)
+        return str(cid), r.get("queued") is True
+
+    async def can_ask(self) -> bool:
+        """Whether this Open WebUI can hold a tool until it's approved (its tool permissions are on)."""
+        return await _config("chat.tool_permissions.enable") is True
+
+    async def delete_message(self, chat_id: str, message_id: str) -> None:
+        await self._req("DELETE", f"/api/v1/chats/{chat_id}/messages/{message_id}")
 
     def _variables(self) -> dict[str, str]:
         now = datetime.now().astimezone()
@@ -183,12 +203,7 @@ class Owui:
         msg = ((r.get("choices") or [{}])[0]).get("message") or {}
         wanted = ""
         for call in msg.get("tool_calls") or []:
-            f = call.get("function") or {}
-            if f.get("name") == ASK_OWNER["function"]["name"]:
-                try:
-                    wanted = str(json.loads(f.get("arguments") or "{}").get("request") or "").strip()
-                except (ValueError, AttributeError):
-                    pass
+            wanted = wanted or _wanted(call.get("function") or {})
         return clean(str(msg.get("content") or ""))[0], wanted
 
     # -- automations ---------------------------------------------------------------------------
@@ -285,6 +300,16 @@ ASK_OWNER = {"type": "function", "function": {
                    "required": ["request"]}}}
 
 
+def _wanted(call: dict[str, Any]) -> str:
+    """What a call to ask_owner asks for; "" for any other call, or one still being written."""
+    if call.get("name") != "ask_owner":
+        return ""
+    try:
+        return str(json.loads(call.get("arguments") or "{}").get("request") or "").strip()
+    except (ValueError, AttributeError):
+        return ""
+
+
 def guest_payload(model_id: str, system: str, history: list[dict[str, str]]) -> dict[str, Any]:
     """People other than the owner, in a group: no saved chat, no session and our own tool list, which is how Open
     WebUI turns off its built-in tools and everyone else's."""
@@ -344,5 +369,6 @@ class Answer:
         answered = {x.get("call_id") for x in out if x.get("type") == "function_call_output"}
         calls = [x for x in out if x.get("type") == "function_call" and (x.get("call_id") or x.get("id")) not in answered]
         self.waiting = next((x for x in calls if x.get("status") in ("pending", "requires_approval") and not x.get("approved")), None)
+        self.wanted = next((w for w in (_wanted(x) for x in out if x.get("type") == "function_call") if w), "")
         self.tool = str(calls[-1].get("name") or "") if calls and not self.waiting else ""
         self.thinking = bool(out) and out[-1].get("type") == "reasoning" and out[-1].get("status") != "completed"

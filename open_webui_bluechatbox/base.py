@@ -114,6 +114,7 @@ class Base:
         self._seen: dict[str, float] = {}
         self._typing: dict[str, asyncio.Task[None]] = {}
         self._status: dict[str, str] = {}
+        self._raw_chats: list[dict[str, Any]] = []  # the owner's chats as last listed (see E2e.restore_sides)
         self._streams: dict[str, dict[str, Any]] = {}  # chat -> {"chat", "mid", "text", "shown", "at"}
         self._plain_skips: dict[str, float] = {}
         self._resync_busy = False
@@ -234,6 +235,8 @@ class Base:
                             if t:
                                 c["title"] = t
                     await self._resend_titles()
+                    if it.get("on") and await e.restore_sides(self._raw_chats):
+                        await self._refresh_chats()
                 for r in list(self._runs.values()):
                     if r.get("card") and not r.get("state"):
                         await self._edit_card(r, "running", strict=True)
@@ -282,10 +285,14 @@ class Base:
             self._side_on = False
         self._new_chats_mode = str(r.get("new_chats") or "off")
         chats: dict[str, dict[str, Any]] = {}
+        e2e = self._client.e2e
         for c in r.get("chats") or []:
             cid = str((c or {}).get("chat_id") or "")
             if cid:
                 chats[cid] = dict(c)
+                if e2e and e2e.field_ok(c, "description"):
+                    chats[cid]["checked"] = c.get("description")
+        self._raw_chats = [c for c in r.get("chats") or [] if isinstance(c, dict)]
         self._chats = chats
         side = self._side()
         for cid, c in chats.items():
@@ -359,14 +366,14 @@ class Base:
                 self.logger.debug("side chats check: {}", e)
 
     async def _side_description(self, cid: str) -> str:
-        """A side chat's Instructions ride along with each turn there (only while encryption is off: in an
-        encrypted chat they can't be checked here)."""
+        """A side chat's Instructions ride along with each turn there. In an encrypted chat only ones that were
+        decrypted and checked here count."""
         info = self._chats.get(cid) if self._is_side_chat(cid) else None
         d = str((info or {}).get("description") or "").strip()
         if not d:
             return ""
         e = self._client.e2e if self._client else None
-        if e and await e.pair_on():
+        if e and await e.pair_on() and str((info or {}).get("checked") or "").strip() != d:
             return ""
         return f"[Your owner's instructions for this chat. Follow them as standing instructions here; don't quote them back: {d[:500]}]\n"
 
@@ -640,7 +647,8 @@ class Base:
             text = str(d or "").strip()
             info = self._chats.setdefault(cid, {"chat_id": cid, "is_main": False})
             info["description"] = text
-            if not (e and await e.pair_on()):
+            info["checked"] = text if e and any(e.field_ok(o, "description") for o in (ev, ev.get("data"))) else None
+            if not (e and await e.pair_on()) or info["checked"] is not None:
                 self._note(cid, f"[Your owner changed the instructions for this chat to: {text[:500]}]" if text
                            else "[Your owner cleared the instructions for this chat.]")
         elif kind == "chat.deleted" and cid:

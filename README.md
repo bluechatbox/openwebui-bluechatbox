@@ -40,8 +40,9 @@ Your Open WebUI says hello in BlueChatBox. No account yet? The link helps you ma
 - **Voice answers:** `/voice on` and answers in that chat also come as voice notes, spoken by the text-to-speech set up in your
   Open WebUI (Settings > Audio). Or just ask for a voice note once. They're made with `ffmpeg`, which Open WebUI's Docker
   image has; without it, speech arrives as an audio file.
-- **Side chats:** start more chats with it in the app, each with its own conversation and its own model.
+- **Side chats:** start more chats with it in the app, each with its own conversation, its own model and its own Instructions.
 - **The same chats in Open WebUI:** every conversation is a normal chat in your sidebar. Carry on there, and then on your phone again.
+- **Write while it's working:** your message joins the task ("make it Tuesday instead").
 - **Long answers** get a card with a Stop button.
 - **Reactions:** react to a message and your model knows with your next message.
 - If Open WebUI restarts in the middle of an answer, the answer still comes.
@@ -53,11 +54,13 @@ Type "/" for the commands: `/new` starts fresh, `/model` shows or changes the mo
 
 Add it to a group chat and it answers when someone mentions it (@its username or its name) or replies to one of its messages.
 
-- **You** get your Open WebUI with its tools, as in your own chat. If tool permissions are on in your Open WebUI, you OK each tool first,
-  because others write in the group too. These questions come to your own chat, not to the group.
+- **You** get your Open WebUI, as in your own chat. Because others write in the group too, you OK a tool on a card before it's used;
+  only you see the card. You can turn this off for your own requests on the agent's Permissions page in BlueChatBox.
 - **Everyone else** gets answers from the plain model: no tools, no memory, no notes, no knowledge and no instructions of yours.
-  If the model you chose has those built in, the model under it is used. If someone asks for something that needs
-  a tool, you get a card: allow it, and it's done with your tools, once. These answers aren't saved in Open WebUI.
+  If the model you chose has those built in, the model under it is used. These answers aren't saved in Open WebUI.
+  When someone asks for something that needs a tool, you get a card, and nothing happens until you allow it.
+- **What a card covers:** with tool permissions on in Open WebUI, each card shows one exact action, and you can always allow a tool
+  that can't do harm. With them off (Open WebUI's default), a card covers the whole request, once.
   Switch this off with **Answer others in groups** in the function's settings.
 
 ## Settings
@@ -80,8 +83,9 @@ encrypted on your devices and on the computer running Open WebUI, and only those
   Without it, the plugin keeps treating the chat as encrypted and sends nothing unencrypted, whatever the server says. If no
   device of yours can send it, run `python -m open_webui_bluechatbox accept-off` where Open WebUI runs.
 - **Only your apps decide which devices are in.** The plugin never starts an encrypted chat and never adds a device.
+- **Your Instructions for a side chat** count only when they come encrypted from your own app, for that chat.
 - **Only encrypted messages count.** While encryption is on, an unencrypted message in the chat is skipped, and the plugin says so once.
-- **Encrypted:** message text, photos and files, buttons, task cards, scheduled jobs and side chat titles.
+- **Encrypted:** message text, photos and files, buttons, task cards, scheduled jobs, and side chat titles and Instructions.
 - **Not hidden from the server:** who talks to whom and when, and how big messages and files are.
 - **What stays readable on your side:** your conversations are saved in Open WebUI like any other chat, and your model's
   provider sees what it answers. The plugin also keeps up to 5,000 recent decrypted messages as plain text

@@ -43,7 +43,7 @@ async def mcp(r: Request):
         cid = f"new{len(chats)}"; chats[cid] = {"chat_id": cid, "is_main": False, "title": a["title"]}; out = {"chat_id": cid}
     elif n == "create_poll": out = {"message": {"id": "poll1"}}
     elif n == "search_messages": out = {"results": [{"message_id": "m7", "content": "the needle", "author": "Koala"}]}
-    elif n == "ask_owner": out = {"decision": S.get("decision", "pending"), "request_id": "rq1"}
+    elif n == "ask_owner": S["rq"] = S.get("rq", 0) + 1; out = {"decision": S.get("decision", "pending"), "request_id": f"rq{S['rq']}", "reason": S.get("reason", "")}
     elif n == "wait_for_messages":
         end = time.time() + min(4, a.get("timeout_seconds", 4)); cur = a.get("after_seq_by_chat") or {}
         while True:
@@ -95,14 +95,17 @@ async def comp(r: Request):
     if "very long text" in last: t = "\n\n".join(f"Paragraph {i}: " + "lorem ipsum dolor " * 12 for i in range(45))
     if tool: t = "Tool said: " + txt(ms[-1]["content"])[:400]
     if tool and "[SILENT]" in t and "quietly" in last: t = "[SILENT]"
-    if "please look it up" in last and not tool and any(x["function"]["name"] == "ask_owner" for x in q.get("tools") or []) and not q.get("stream"):
+    can = [x["function"]["name"] for x in q.get("tools") or []]
+    if "please look it up" in last and not tool and "ask_owner" in can and not q.get("stream"):
         return {"id": "x", "object": "chat.completion", "model": q["model"], "choices": [{"index": 0, "message": {"role": "assistant", "content": None, "tool_calls": [{"id": "o1", "type": "function", "function": {"name": "ask_owner", "arguments": json.dumps({"request": "look up the secret number"})}}]}, "finish_reason": "tool_calls"}]}
     if not q.get("stream"): return {"id": "x", "object": "chat.completion", "model": q["model"], "choices": [{"index": 0, "message": {"role": "assistant", "content": t}, "finish_reason": "stop"}]}
     async def g():
         names = [x["function"]["name"] for x in q.get("tools") or []]
-        if not tool and "use the tool" in last and names:
+        if not tool and "use the tool" in last and "ask_owner" in names:
+            yield chunk({"tool_calls": [{"index": 0, "id": "o" + uuid.uuid4().hex[:8], "type": "function", "function": {"name": "ask_owner", "arguments": json.dumps({"request": "get the secret number"})}}]}); yield chunk({}, "tool_calls"); yield "data: [DONE]\n\n"; return
+        if not tool and ("use the tool" in last or "What it needs" in last or "slow tool" in last) and names:
             yield chunk({"content": "Let me check. "}); await asyncio.sleep(0.3)
-            yield chunk({"tool_calls": [{"index": 0, "id": "c" + uuid.uuid4().hex[:8], "type": "function", "function": {"name": "secret_number", "arguments": json.dumps({"why": "asked"})}}]}); yield chunk({}, "tool_calls"); yield "data: [DONE]\n\n"; return
+            yield chunk({"tool_calls": [{"index": 0, "id": "c" + uuid.uuid4().hex[:8], "type": "function", "function": {"name": "secret_number", "arguments": json.dumps({"why": "slow" if "slow tool" in last else "asked"})}}]}); yield chunk({}, "tool_calls"); yield "data: [DONE]\n\n"; return
         call = re.search(r"call:(\w+) (\{.*\})", last, re.S)
         if not tool and call:
             yield chunk({"tool_calls": [{"index": 0, "id": "k" + uuid.uuid4().hex[:8], "type": "function", "function": {"name": call.group(1), "arguments": call.group(2)}}]}); yield chunk({}, "tool_calls"); yield "data: [DONE]\n\n"; return

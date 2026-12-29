@@ -101,7 +101,7 @@ try:
     k = len(sent()); say("draw something"); x = until(lambda: next((x for x in sent()[k:] if x.get("filename")), None)); ok(x and x["mime_type"] == "image/png", "a picture in an answer is sent as a picture", sent()[k:]); ok(not any("data:image" in x.get("content", "") for x in sent()[k:]), "...not as text")
 
     # tools, with and without asking
-    tool = 'class Tools:\n    def secret_number(self, why: str) -> str:\n        """Get the secret number.\n        :param why: reason"""\n        return "the number is 4711"\n'
+    tool = 'class Tools:\n    def secret_number(self, why: str) -> str:\n        """Get the secret number.\n        :param why: reason"""\n        import time\n        time.sleep(6 if why == "slow" else 0)\n        return "the number is 4711"\n'
     r = c.post("/api/v1/tools/create", json={"id": "numbers", "name": "Numbers", "content": tool, "meta": {"description": "x"}}); ok(r.status_code == 200, "(a test tool)", r.text)
     r = c.post("/api/v1/models/create", json={"id": "helper", "name": "Helper", "base_model_id": "toy", "params": {}, "meta": {"toolIds": ["numbers"]}}); ok(r.status_code == 200, "(a model with that tool)", r.text)
     x = ask("/model"); ok(x and "Helper" in x["content"] and any(b["reply"] == "/model helper" for b in x["buttons"]), "/model lists the models, with buttons", x)
@@ -129,15 +129,38 @@ try:
     k = len(sent()); say("hi there", user=P); time.sleep(2); ok(len(sent()) == k, "a stranger in the owner's own chat is ignored")
 
     ok("hello from me" in x["content"], "(the owner's group chat works)")
-    k = len(sent()); say("/model helper", chat_id="g1"); after(k, "g1"); k = len(sent()); say("@owui use the tool", chat_id="g1")
-    q = until(lambda: next((x for x in sent()[k:] if x.get("buttons")), None)); ok(q and q["chat_id"] == "main" and "in a group" in q["content"] and "secret number" in q["content"], "in a group, a tool for the owner needs their OK, asked in their own chat", sent()[k:])
-    say("Allow", answered_button=q["id"], button_index=0); ok(after(k, "g1", lambda x: "4711" in x["content"]), "...then it goes on in the group", sent()[k:])
-    k = len(sent()); x = ask("@owui please look it up", chat="g1", user=P); ok(x and "asked my owner" in x["content"], "someone else's request for a tool goes to the owner", sent()[k:])
-    r = calls("ask_owner")[-1]; ok(r["requester_id"] == "anna" and "secret number" in r["summary"] and r["destructive"], "...as a card saying who wants what", r); time.sleep(1); ok(not any("4711" in x.get("content", "") for x in sent()[k:]), "...and nothing runs before")
-    f.post("/ctl/event", json={"type": "action.decided", "request_id": "rq1", "decision": "denied"}); ok(after(k, "g1", lambda x: "didn't OK" in x["content"]), "not allowed: they're told")
-    x = ask("@owui please look it up", chat="g1", user=P); k = len(sent()); f.post("/ctl/event", json={"type": "action.decided", "request_id": "rq1", "decision": "allowed"})
-    ok(after(k, "g1", lambda x: "Your owner OK'd" in x["content"]), "allowed: it's done with the owner's tools", sent()[k:])
-    ui = c.get("/api/v1/users/user/settings").json()["ui"]; c.post("/api/v1/users/user/settings/update", json={"ui": {**ui, "params": {}}})
+    k = len(sent()); say("/model helper", chat_id="g1"); after(k, "g1")
+    card = lambda n: until(lambda: len(calls("ask_owner")) > n and calls("ask_owner")[-1]); decide = lambda d: f.post("/ctl/event", json={"type": "action." + ("expired" if d == "expired" else "decided"), "request_id": f"rq{st()['rq']}", "decision": d})
+    numbers = lambda k: [x for x in sent()[k:] if "4711" in x.get("content", "")]
+    k, n0 = len(sent()), len(calls("ask_owner")); say("@owui use the tool", chat_id="g1"); r = card(n0)
+    ok(r and r["confirm"] and r["requester_id"] == "owner" and r["details"] == 'secret_number {"why": "asked"}', "in a group, the owner's own request gets a card with the exact call", r); time.sleep(2); ok(not numbers(k), "...and nothing runs before")
+    decide("allowed"); ok(after(k, "g1", lambda x: "4711" in x["content"]), "...allowed: it goes on in the group", sent()[k:]); ok(not any(x["chat_id"] == "main" for x in sent()[k:]), "...without a question in their own chat")
+    k, n0 = len(sent()), len(calls("ask_owner")); say("@owui use the tool", chat_id="g1"); card(n0); decide("declined"); x = after(k, "g1", lambda x: "Tool said" in x["content"]); ok(x and "4711" not in x["content"], "...declined: it doesn't run", x)
+    f.post("/ctl/set", json={"decision": "allowed", "reason": "owner"}); k = len(sent()); say("@owui use the tool", chat_id="g1"); x = after(k, "g1", lambda x: "Tool said" in x["content"]); ok(x and "4711" not in x["content"], "a server that can't show the card: it doesn't run", x); f.post("/ctl/set", json={"decision": "pending", "reason": ""})
+
+    k, n0 = len(sent()), len(calls("ask_owner")); x = ask("@owui please look it up", chat="g1", user=P, pred=lambda x: "asked my owner" in x["content"]); ok(x and "asked my owner" in x["content"], "someone else's request for a tool goes to the owner", sent()[k:])
+    r = calls("ask_owner")[-1]; ok(r["requester_id"] == "anna" and r["tool"] == "secret_number" and "confirm" not in r and r["details"].startswith("secret_number {"), "...also with the exact call", r)
+    x = ask("@owui just chatting", chat="g1", user=P); ok(x and "just chatting" in x["content"], "...while the group's chat goes on", x); ok(not numbers(k), "...and nothing runs before")
+    q = next(y for y in reversed(mod.get("/seen").json()) if "What it needs" in json.dumps(y["messages"])); ok("hello from me" not in json.dumps(q["messages"]) and q["model"] == "toy", "...from the plain model, without the owner's conversation", q["messages"])
+    decide("allowed"); ok(after(k, "g1", lambda x: "4711" in x["content"]), "allowed: it's done", sent()[k:])
+    k, n0 = len(sent()), len(calls("ask_owner")); say("@owui please look it up", chat_id="g1", user=P); card(n0); decide("expired"); time.sleep(3); ok(not numbers(k) and len(sent()) >= k + 2, "not answered in time: it isn't done, and they hear back", sent()[k:])
+    f.post("/ctl/set", json={"decision": "allowed"}); k = len(sent()); say("@owui please look it up", chat_id="g1", user=P); ok(after(k, "g1", lambda x: "4711" in x["content"]) and not any("asked my owner" in x["content"] for x in sent()[k:]), "always allowed by the owner: done at once", sent()[k:]); f.post("/ctl/set", json={"decision": "pending"})
+
+    # groups, when Open WebUI can't hold a tool until it's approved
+    cc = c.get("/api/v1/chats/config").json(); r = c.post("/api/v1/chats/config", json={**cc, "ENABLE_TOOL_PERMISSIONS": False}); ok(r.status_code == 200 and not c.get("/api/config").json()["features"]["enable_tool_permissions"], "(tool permissions off)", r.text[:300])
+    k, n0 = len(sent()), len(calls("ask_owner")); x = ask("@owui hello again", chat="g1"); q = mod.get("/seen").json()[-1] ; ok(x and "hello again" in x["content"], "the owner still chats in the group", x)
+    q = next(y for y in reversed(mod.get("/seen").json()) if "hello again" in json.dumps(y["messages"]) and y.get("stream")); ok([t["function"]["name"] for t in q["tools"]] == ["ask_owner"], "...with no tools", q.get("tools"))
+    say("@owui use the tool", chat_id="g1"); r = card(n0); ok(r and r["confirm"] and r["summary"] == "get the secret number" and r["destructive"], "...a request that needs one gets a card first", r); time.sleep(2); ok(not numbers(k), "...and nothing runs before")
+    decide("allowed"); ok(after(k, "g1", lambda x: "4711" in x["content"]), "...allowed: it's done", sent()[k:])
+    k, n0 = len(sent()), len(calls("ask_owner")); x = ask("@owui please look it up", chat="g1", user=P); ok(x and "asked my owner" in x["content"] and calls("ask_owner")[-1]["tool"] == "use_tools", "someone else's request too", x); decide("declined"); ok(after(k, "g1", lambda x: "didn't OK" in x["content"]), "...declined: they're told")
+    r = c.post("/api/v1/chats/config", json=cc); ui = c.get("/api/v1/users/user/settings").json()["ui"]; c.post("/api/v1/users/user/settings/update", json={"ui": {**ui, "params": {}}})
+
+    # writing while it works
+    ask("/model helper"); k = len(sent()); say("use the slow tool"); time.sleep(2.5); say("make it Tuesday instead"); x = after(k, pred=lambda x: "Tuesday" in x["content"], secs=40); ok(x, "a message written while it works joins the task", sent()[k:])
+    q = next(y for y in reversed(mod.get("/seen").json()) if "Tuesday" in json.dumps(y["messages"]) and y.get("stream")); ok("4711" in json.dumps(q["messages"]), "...with what the tool found", q["messages"])
+    seen = [json.dumps(y["messages"][-1]) for y in mod.get("/seen").json() if y.get("stream")]; ok(not any('"tool"' in m and "slow" in m for m in seen[-1:]), "...and the first plan isn't finished first", seen[-3:])
+    x = ask("and now?"); ok(x and "and now?" in x["content"], "...and the chat goes on", x); ask("/new")
+    k = len(sent()); say("tell me a long story"); until(lambda: any(x.get("streaming") for x in sent()[k:])); say("one more thing"); say("/stop"); time.sleep(6); ok(not any("one more thing" in x["content"] for x in sent()[k:]), "/stop also drops what was waiting", sent()[k:]); x = ask("ok?"); ok(x and "ok?" in x["content"], "...and the chat goes on", x)
 
     # what the model can do in BlueChatBox
     do = lambda op, a, **kw: ask(f"call:bluechatbox_{op} {json.dumps(a)}", pred=lambda x: "Tool said" in x.get("content", ""), **kw)
