@@ -57,11 +57,11 @@ Add it to a group chat and it answers when someone mentions it (@its username or
 - **You** get your Open WebUI, as in your own chat. Because others write in the group too, you OK a tool on a card before it's used;
   only you see the card. You can turn this off for your own requests on the agent's Permissions page in BlueChatBox.
 - **Everyone else** gets answers from the plain model: no tools, no memory, no notes, no knowledge and no instructions of yours.
-  If the model you chose has those built in, the model under it is used. These answers aren't saved in Open WebUI.
+  If the model you chose has those built in, the model under it is used. These answers aren't saved in Open WebUI, except for requests you allowed.
   When someone asks for something that needs a tool, you get a card, and nothing happens until you allow it.
+  Switch this off with **Answer others in groups** in the function's settings.
 - **What a card covers:** with tool permissions on in Open WebUI, each card shows one exact action, and you can always allow a tool
   that can't do harm. With them off (Open WebUI's default), a card covers the whole request, once.
-  Switch this off with **Answer others in groups** in the function's settings.
 
 ## Settings
 
