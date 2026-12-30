@@ -1,6 +1,8 @@
 """Installing as a person would: the package isn't there, and at first can't be fetched. Then two Open WebUI servers on
 one data folder: only one of them may connect.
 
+pip sees only one folder, not PyPI: the released package is there, and this has to test the wheel in dist/.
+
 Run: python tests/install_sim.py   (with open-webui installed, this package NOT installed, and its wheel in dist/)
 """
 import json, os, shutil, subprocess, sys, tempfile, time
@@ -9,7 +11,7 @@ import httpx
 
 HERE = Path(__file__).resolve().parent; TMP = tempfile.mkdtemp(); WH = Path(tempfile.mkdtemp()); n = 0
 ENV = {**os.environ, "DATA_DIR": TMP, "WEBUI_SECRET_KEY": "test-only-" + "x" * 40, "HF_HUB_OFFLINE": "1", "ENABLE_OLLAMA_API": "false", "ENABLE_API_KEYS": "true", "OPENAI_API_BASE_URL": "http://127.0.0.1:9101/v1",
-       "OPENAI_API_KEY": "x", "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost", "BLUECHATBOX_BASE_URL": "http://127.0.0.1:9100", "PIP_FIND_LINKS": str(WH), "BYPASS_EMBEDDING_AND_RETRIEVAL": "true", "RAG_EMBEDDING_ENGINE": "openai"}
+       "OPENAI_API_KEY": "x", "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost", "BLUECHATBOX_BASE_URL": "http://127.0.0.1:9100", "PIP_FIND_LINKS": str(WH), "PIP_NO_INDEX": "1", "BYPASS_EMBEDDING_AND_RETRIEVAL": "true", "RAG_EMBEDDING_ENGINE": "openai"}
 LOG = open(f"{TMP}/server.log", "a"); f = httpx.Client(base_url="http://127.0.0.1:9100", timeout=30, trust_env=False)
 def ok(cond, label, more=""):
     global n
@@ -31,6 +33,7 @@ def sent(): return list(f.get("/ctl/state").json()["sent"].values())
 ps = [subprocess.Popen([sys.executable, str(HERE / "fakes.py")], stdout=LOG, stderr=LOG)]
 try:
     ok(subprocess.run([sys.executable, "-c", "import open_webui_bluechatbox"], capture_output=True, cwd=TMP).returncode != 0, "(the package isn't installed)")
+    subprocess.run([sys.executable, "-m", "pip", "download", "-q", "--no-deps", "-d", str(WH), "bluechatbox-mls>=0.1.4"], check=True)
     p, c = server(9200); ps.append(p)
     r = c.post("/api/v1/auths/signup", json={"name": "Tony", "email": "tony@test.local", "password": "test-pass-1234"}).json(); c.headers["Authorization"] = "Bearer " + r["token"]
     key = c.post("/api/v1/auths/api_key").json()["api_key"]; I = "/api/v1/functions/id/bluechatbox"

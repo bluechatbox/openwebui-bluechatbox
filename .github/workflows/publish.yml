@@ -1,4 +1,4 @@
-# Tests on every push, in a real Open WebUI. On a version tag (v*), builds the package, attests the build and publishes
+# Tests on every push that changes more than texts, in a real Open WebUI. On a version tag (v*), builds the package, attests the build and publishes
 # it to PyPI with trusted publishing (no API token): https://pypi.org/project/open-webui-bluechatbox/
 name: test and publish
 
@@ -6,6 +6,7 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    paths-ignore: ["**.md"]  # tags always run
   pull_request:
 
 permissions:
