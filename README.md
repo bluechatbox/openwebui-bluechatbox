@@ -13,7 +13,7 @@ End-to-end encryption, built on MLS, the IETF standard used by modern secure mes
 You need to be an admin of your Open WebUI (0.14 or newer).
 
 1. **Add the function.** Open **Settings > Functions**, press **+** and paste
-   [`function/bluechatbox.py`](function/bluechatbox.py), or import it from openwebui.com. Save it and switch it on.
+   [`function/bluechatbox.py`](function/bluechatbox.py), or import it from [openwebui.com](https://openwebui.com/posts/bluechatbox_your_open_webui_on_your_phone_ac84a6a4). Save it and switch it on.
 2. **Give it your API key.** In Open WebUI, go to **Settings > Profile > API keys** and copy your key. Open the
    BlueChatBox function's settings (the gear), press **Default** beside the key, paste it and save. No API keys there? Turn them
    on first in **Settings > Authentication**.
