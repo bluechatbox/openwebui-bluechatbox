@@ -14,12 +14,10 @@ You need to be an admin of your Open WebUI (0.14 or newer).
 
 1. **Add the function.** Open **Settings > Functions**, press **+** and paste
    [`function/bluechatbox.py`](function/bluechatbox.py), or import it from [openwebui.com](https://openwebui.com/posts/bluechatbox_your_open_webui_on_your_phone_ac84a6a4). Save it and switch it on.
-2. **Give it your API key.** In Open WebUI, go to **Settings > Profile > API keys** and copy your key. Open the
-   BlueChatBox function's settings (the gear), press **Default** beside the key, paste it and save. No API keys there? Turn them
-   on first in **Settings > Authentication**.
-3. **Add it in BlueChatBox.** A chat called **Connect BlueChatBox** appears in your sidebar. Open its link and press
-   **Add Agent**, or enter its code in
-   BlueChatBox under **Settings > AI agents**.
+2. **Add it in BlueChatBox.** A chat called **Connect BlueChatBox** appears in your sidebar. Open its link and press
+   **Add Agent**, or enter its code in BlueChatBox under **Settings > AI agents**.
+
+It works with the account of the admin who switched it on: your models, your tools and your permissions. In your own chats it hears only you.
 
 Your Open WebUI says hello in BlueChatBox. No account yet? The link helps you make one, or get the free app at https://bluechatbox.com.
 
@@ -68,7 +66,7 @@ Add it to a group chat and it answers when someone mentions it (@its username or
 
 | Setting | Default | |
 |---|---|---|
-| Open WebUI API key | | Yours. Messages are answered with your account, your models and your permissions |
+| Open WebUI API key | | Optional. Empty: it works with the account of the admin who switched it on. With a key: with that key's account |
 | Model | your default model | Its ID. `/model` changes it per chat |
 | Name in BlueChatBox | Open WebUI | Used when it connects for the first time |
 | Live answers | on | Show answers while they're being written |
@@ -98,7 +96,11 @@ encrypted on your devices and on the computer running Open WebUI, and only those
 ## Privacy and security
 
 - Only you can make it act. In your chats it hears only you; in groups, see above.
-- It uses Open WebUI's own web API with your API key, inside the server, so your account's permissions and limits apply.
+- **Switching it on lets it work as you.** It uses Open WebUI's own web API inside the server with your account, so your permissions
+  and limits apply. It signs in with a pass that lasts an hour at most, made on your server the way Open WebUI does for its own
+  automations; the pass never leaves it. You don't need API keys, and turning API keys off or limiting them doesn't affect this.
+- **It stays yours.** Another admin who changes its settings or switches it off and on doesn't take it over. It stops when you're no
+  longer an admin, and when the function is switched off.
 - Its BlueChatBox sign-in works only as this contact, never as you. It's kept in `bluechatbox/state.json` in Open WebUI's data
   folder, readable only by the user running Open WebUI (on Windows, by whoever can read that folder).
 - When it connects, it adds a tool called **BlueChatBox** to your workspace (Workspace > Tools), which is how your model acts in

@@ -3,8 +3,8 @@ title: BlueChatBox
 author: BlueChatBox
 author_url: https://bluechatbox.com
 project_url: https://github.com/bluechatbox/openwebui-bluechatbox
-description: Chat with your Open WebUI from your phone: iPhone, Android, Mac and the web, with live answers, photos, files, voice notes and end-to-end encryption.
-version: 0.1.0
+description: Chat with your Open WebUI from your phone: iPhone, Android, Mac and the web, with live answers, photos, files, voice notes and end-to-end encryption. Switched on, it works with your account: your models, tools and permissions. Nobody can write to it before you add it in BlueChatBox.
+version: 0.2.0
 license: MIT
 required_open_webui_version: 0.14.0
 """
@@ -20,7 +20,7 @@ import sys
 
 from pydantic import BaseModel, Field
 
-PACKAGE, MODULE, VERSION = "open-webui-bluechatbox", "open_webui_bluechatbox", "0.1.0"
+PACKAGE, MODULE, VERSION = "open-webui-bluechatbox", "open_webui_bluechatbox", "0.2.0"
 log = logging.getLogger("open_webui_bluechatbox")
 
 
@@ -52,8 +52,8 @@ class Event:
     class Valves(BaseModel):
         api_key: str = Field(
             default="",
-            title="Open WebUI API key",
-            description="Yours, from Settings > Profile > API keys. Your messages are answered with your account, your models and your permissions.",
+            title="Open WebUI API key (optional)",
+            description="Leave it empty: it works with the account of the admin who switched this function on. With a key, it works with that key's account.",
             json_schema_extra={"input": {"type": "password"}},
         )
         model: str = Field(default="", title="Model", description="Its ID. Empty: your default model. In BlueChatBox, /model changes it per chat.")
@@ -65,6 +65,7 @@ class Event:
     def __init__(self):
         self.valves = self.Valves()
         self._id = None
+        self._user = ""
         self._starting = None
 
     async def event(self, event: dict, __event_name__: str = "", __id__: str = "", __app__=None) -> None:
@@ -74,6 +75,8 @@ class Event:
         if name == "system.startup.completed" or (mine and name in ("function.enabling", "function.enabled", "function.updated", "function.valves_updated")):
             if name == "function.enabling":
                 return  # "enabled" follows
+            if name == "function.enabled":
+                self._user = str((event.get("actor") or {}).get("id") or "")  # its messages are answered with this account
             await self._start(__app__)
         elif name == "system.shutdown.started" or (mine and name in ("function.disabling", "function.deleted")):
             await self._stop(__app__)
@@ -103,9 +106,11 @@ class Event:
             return None if v is None else m.Settings(
                 api_key=v.api_key, model=v.model, agent_name=v.agent_name, streaming=v.streaming, groups=v.groups)
 
-        now = await active()
-        if now is not None:
-            await m.restart(app, now, self._report, active)
+        from open_webui.models.functions import Functions
+
+        now, f = await active(), await Functions.get_function_by_id(self._id)
+        if now is not None and f:
+            await m.restart(app, now, self._report, active, user=self._user, added=f.created_at)
 
     async def _stop(self, app) -> None:
         t = getattr(app.state, "bluechatbox_starting", None)

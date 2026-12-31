@@ -32,7 +32,7 @@ from .client import (
     sign_up,
     state_dir,
 )
-from .owui import Owui, OwuiError
+from .owui import Owui, OwuiError, admin_name, owui_chat_owner
 
 log = _Log("open_webui_bluechatbox")
 LOCK_RETRY = 15.0
@@ -40,10 +40,8 @@ WATCH_SECONDS = 20.0
 CLAIM_LOOK = 3.0
 CONNECT_TITLE = "Connect BlueChatBox"
 HELLO = "Hi! I'm your Open WebUI, now connected to BlueChatBox. What can I help you with?"
-KEY_HELP = (
-    "Paste an Open WebUI API key: Settings > Profile > API keys. If you don't see it there, turn API keys on first in "
-    "Settings > Authentication."
-)
+OFF_AND_ON = "Switch this function off and on again, and it connects with your account."
+OLD_KEY = "Paste the API key once more; after that it isn't needed."
 
 
 @dataclass(frozen=True)
@@ -54,6 +52,18 @@ class Settings:
     streaming: bool = True
     groups: bool = True
     base_url: str = os.getenv("BLUECHATBOX_BASE_URL") or DEFAULT_BASE
+
+
+async def _to_the_end(step: Any) -> Any:
+    """Runs a step that makes something and notes it, also when new settings stop us in the middle: stopped between
+    the two, the next start would make it again."""
+    job = asyncio.ensure_future(step)
+    try:
+        return await asyncio.shield(job)
+    except asyncio.CancelledError:
+        with suppress(Exception):
+            await job
+        raise
 
 
 class RunLock:
@@ -97,21 +107,26 @@ class RunLock:
 
 
 def connect_text(state: dict[str, Any]) -> str:
+    who = state.get("owui_name")
     return (
         f"## Chat with your Open WebUI from your phone\n\n"
         f"1. **[Open this link]({state.get('claim_uri')})** and press **Add Agent**.\n"
         f"2. That's it. Your Open WebUI says hello in BlueChatBox.\n\n"
         f"Already have the app? Enter this code in BlueChatBox under **Settings > AI agents**: `{state.get('claim_code')}`\n\n"
-        f"The link and the code are only for you: whoever adds it becomes the one this Open WebUI answers."
+        f"It answers with your account here{f' ({who})' if who else ''}: your models, your tools and your permissions. "
+        f"The link and the code are only for you: whoever adds it becomes the one this Open WebUI answers.\n\n"
+        f"Changed your mind? Switch the BlueChatBox function off in **Settings > Functions**."
     )
 
 
 class Service:
     """``report`` shows a line of status in the function's settings; ``active`` says whether the function is still on
-    and which settings it has now (None when it's off)."""
+    and which settings it has now (None when it's off). ``user`` is the admin who just switched it on, if that's why it
+    starts; ``added`` is when the function was added."""
 
-    def __init__(self, app: Any, settings: Settings, report: Any = None, active: Any = None):
+    def __init__(self, app: Any, settings: Settings, report: Any = None, active: Any = None, user: str = "", added: int = 0):
         self.app, self.s = app, settings
+        self._user, self._added = user, added
         self._report_fn, self._active = report, active
         self._said = ""
         self._task: asyncio.Task[None] | None = None
@@ -189,16 +204,19 @@ class Service:
     async def _connected(self) -> None:
         wait = 5.0
         while True:
-            if not self.s.api_key.strip():
-                await self._say(KEY_HELP)
+            key = self.s.api_key.strip()
+            person = "" if key else await self._person(owui_chat_owner)
+            if not key and await admin_name(person) is None:
+                await self._say(OFF_AND_ON if person or not load_state() else f"Whose account was this? {OLD_KEY}")
                 return
-            owui = Owui(self.app, self.s.api_key.strip())
+            owui = Owui(self.app, key, person)
             try:
                 try:
                     await owui.check()
                 except OwuiError as e:
                     if e.status in (401, 403):
-                        await self._say(f"Open WebUI refused this API key ({str(e)[:120]}). {KEY_HELP}")
+                        await self._say(f"Open WebUI refused this API key ({str(e)[:120]}). Leave the key empty to connect without one."
+                                        if key else f"{str(e)[:160]}. {OFF_AND_ON}")
                         return
                     raise
                 state = load_state()
@@ -206,8 +224,15 @@ class Service:
                     log.info("{} was removed in BlueChatBox; connecting a new agent", state.get("agent_name"))
                     clear_state()
                     state = None
+                person = await owui.user_id()
+                if state and state.get("owui_user") != person:  # also after an update from 0.1, which didn't note it
+                    state["owui_user"] = person
+                    save_state(state)
+                if state and state.get("added") != self._added:
+                    state["added"] = self._added
+                    save_state(state)
                 if not is_connected_state(state):
-                    state = await self._connect(owui, state)
+                    state = await self._connect(owui, state, person)
                 await self._say(f"Connected to {state.get('owner_name') or 'you'} as \"{state.get('agent_name')}\".")
                 bridge = _running["bridge"] = Bridge(state, owui, self.s.model, self.s.streaming, self.s.groups)
                 try:
@@ -235,24 +260,50 @@ class Service:
             finally:
                 await owui.aclose()
 
-    async def _connect(self, owui: Owui, state: dict[str, Any] | None) -> dict[str, Any]:
+    async def _person(self, chat_owner: Any) -> str:
+        """Whose account it works with when there's no API key: the admin who switched it on, and it stays that one
+        when another admin changes something or switches it off and on. It starts over, with a new contact, when somebody
+        else switches it on before it was ever approved, or adds the function again after it was deleted."""
+        state = load_state()
+        if not state:
+            return self._user
+        # 0.1 didn't note whose key it had; the chat with the link was theirs.
+        was = str(state.get("owui_user") or await chat_owner(state.get("connect_chat")) or "")
+        if not self._user or was == self._user or (is_connected_state(state) and state.get("added", self._added) == self._added):
+            return was
+        log.info("switched on by someone else; connecting a new agent for them")
+        clear_state()
+        return self._user
+
+    async def _sign_up(self, person: str) -> dict[str, Any]:
+        base = self.s.base_url.rstrip("/")
+        r = await sign_up(base, self.s.agent_name.strip() or "Open WebUI")
+        creds, claim = r.get("credentials") or {}, r.get("claim") or {}
+        state = {
+            "base_url": base, "agent_id": r.get("agent_id"), "agent_name": r.get("name") or self.s.agent_name,
+            "access_token": creds.get("access_token"), "refresh_token": creds.get("refresh_token"),
+            "access_expires_at": time.time() + int(creds.get("expires_in") or 3600),
+            "claim_code": claim.get("code"), "claim_uri": claim.get("claim_uri"),
+            "owui_user": person, "owui_name": await admin_name(person) or "", "added": self._added,
+        }
+        save_state(state)
+        return state
+
+    async def _show_link(self, owui: Owui, state: dict[str, Any]) -> None:
+        before = state.get("connect_chat")
+        state["connect_chat"] = await owui.new_note_chat(CONNECT_TITLE, connect_text(state), before)
+        save_state(state)
+        if state["connect_chat"] != before:
+            await owui.announce(state["connect_chat"], CONNECT_TITLE, "Click here for your link. One more step and it's on your phone.")
+
+    async def _connect(self, owui: Owui, state: dict[str, Any] | None, person: str) -> dict[str, Any]:
         """Give this Open WebUI a BlueChatBox account and wait until its owner approves it."""
         if not (state and state.get("refresh_token") and state.get("claim_uri")):
-            base = self.s.base_url.rstrip("/")
-            r = await sign_up(base, self.s.agent_name.strip() or "Open WebUI")
-            creds, claim = r.get("credentials") or {}, r.get("claim") or {}
-            state = {
-                "base_url": base, "agent_id": r.get("agent_id"), "agent_name": r.get("name") or self.s.agent_name,
-                "access_token": creds.get("access_token"), "refresh_token": creds.get("refresh_token"),
-                "access_expires_at": time.time() + int(creds.get("expires_in") or 3600),
-                "claim_code": claim.get("code"), "claim_uri": claim.get("claim_uri"),
-            }
-            save_state(state)
+            state = await _to_the_end(self._sign_up(person))
         await self._say(f"Open {state['claim_uri']} and press Add Agent (or enter {state['claim_code']} in BlueChatBox under Settings > AI agents). "
-                        f"You'll also find this in your chats, as \"{CONNECT_TITLE}\".")
+                        f"It works with {state.get('owui_name') or 'your'}{chr(39) + 's' if state.get('owui_name') else ''} account here. You'll also find this in your chats, as \"{CONNECT_TITLE}\".")
         try:
-            state["connect_chat"] = await owui.new_note_chat(CONNECT_TITLE, connect_text(state), state.get("connect_chat"))
-            save_state(state)
+            await _to_the_end(self._show_link(owui, state))
         except OwuiError as e:
             log.info("no chat with the link: {}", e)
         client = BcbClient(state)
@@ -270,6 +321,8 @@ class Service:
                 with suppress(BcbError, httpx.HTTPError):  # already listening when the approval comes
                     await client.call("wait_for_messages", {"timeout_seconds": 1}, timeout=30)
                 await asyncio.sleep(CLAIM_LOOK if time.time() - began < 1800 else 15.0)
+            with suppress(BcbError, httpx.HTTPError):  # so the app doesn't say it can't see messages yet
+                await client.call("wait_for_messages", {"timeout_seconds": 1}, timeout=30)
             owner = who["owner"]
             dm = await client.call("open_owner_dm") or {}
             state.update(owner_user_id=owner.get("user_id"), owner_chat_id=dm.get("chat_id"),
@@ -310,9 +363,9 @@ async def use_tool(op: str, args: dict[str, Any], user: dict[str, Any], metadata
         return f"That didn't work: {str(e)[:300]}"
 
 
-async def restart(app: Any, settings: Settings, report: Any = None, active: Any = None) -> None:
+async def restart(app: Any, settings: Settings, report: Any = None, active: Any = None, user: str = "", added: int = 0) -> None:
     await stop(app)
-    svc = Service(app, settings, report, active)
+    svc = Service(app, settings, report, active, user, added)
     setattr(app.state, _ATTR, svc)
     svc.start()
 

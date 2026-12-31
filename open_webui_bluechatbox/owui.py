@@ -1,7 +1,8 @@
-"""Open WebUI's own web API, called inside the server with the owner's API key.
+"""Open WebUI's own web API, called inside the server as the owner.
 
 Requests go straight to the app in this process (no port, no network), so they pass the same checks as any other
-request with that key: the owner's permissions, model access and limits apply.
+request of that person: their permissions, model access and limits apply. Without an API key, each request carries a
+short-lived pass made here, the way Open WebUI runs its own automations for someone. It never leaves the server.
 """
 
 from __future__ import annotations
@@ -10,11 +11,12 @@ import json
 import logging
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
 
+log = logging.getLogger("open_webui_bluechatbox")
 SESSION = "bluechatbox"
 HOST = "open-webui.internal"
 _DETAILS = re.compile(r"<details\b[^>]*>.*?</details>\s*", re.S | re.I)
@@ -54,13 +56,66 @@ async def _config(key: str) -> Any:
         return None
 
 
+async def admin_name(user_id: str) -> str | None:
+    """The name of this admin, or None when the account is gone, archived or no longer an admin."""
+    from open_webui.models.users import Users
+
+    u = await Users.get_user_by_id(user_id) if user_id else None
+    if u is None or u.role != "admin" or getattr(u, "archived_at", None):
+        return None
+    return str(u.name or u.email or "you")
+
+
+async def owui_chat_owner(chat_id: Any) -> str:
+    from open_webui.models.chats import Chats
+
+    c = await Chats.get_chat_by_id(str(chat_id)) if chat_id else None
+    return str(c.user_id) if c else ""
+
+
+class _Pass(httpx.Auth):
+    """Signs requests for one person, with a pass that is renewed before it runs out."""
+
+    LIFE = 3600
+
+    def __init__(self, user_id: str):
+        self.user_id, self._token, self._until = user_id, "", 0.0
+
+    async def async_auth_flow(self, request: httpx.Request):  # type: ignore[no-untyped-def]
+        if time.time() > self._until:
+            await self._make()
+        request.headers["Authorization"] = f"Bearer {self._token}"
+        r = yield request
+        if r.status_code == 401:  # for example after a new password
+            await self._make()
+            request.headers["Authorization"] = f"Bearer {self._token}"
+            yield request
+
+    async def _make(self) -> None:
+        from open_webui.models.auths import Auths
+        from open_webui.utils.auth import create_token
+
+        # Asked every time, so it ends when they are no longer an admin.
+        auth = await Auths.get_auth_by_id(self.user_id) if await admin_name(self.user_id) else None
+        if auth is None:
+            raise OwuiError("The person who switched this function on is no longer an admin", 403)
+        self._token = create_token(
+            data={"id": self.user_id, "typ": "automation", "session_stamp": auth.session_stamp},
+            expires_delta=timedelta(seconds=self.LIFE),
+        )
+        self._until = time.time() + self.LIFE / 2
+
+
 class Owui:
-    def __init__(self, app: Any, api_key: str):
-        self.key = api_key
+    """As the owner of ``api_key``, or without one as ``user_id``."""
+
+    def __init__(self, app: Any, api_key: str = "", user_id: str = ""):
+        self.key, self._user = api_key, user_id
         self._http = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
             base_url=f"http://{HOST}",
-            headers={"Authorization": f"Bearer {api_key}", "User-Agent": "open-webui-bluechatbox"},
+            headers={"User-Agent": "open-webui-bluechatbox", **({"Authorization": f"Bearer {api_key}"} if api_key else {})},
+            auth=None if api_key else _Pass(user_id),
             timeout=httpx.Timeout(600.0),
         )
 
@@ -77,7 +132,7 @@ class Owui:
             return None
 
     async def check(self) -> None:
-        """Raises when Open WebUI doesn't take the key."""
+        """Raises when Open WebUI doesn't let us in."""
         await self._req("GET", "/api/v1/users/user/settings")
 
     # -- models --------------------------------------------------------------------------------
@@ -129,6 +184,18 @@ class Owui:
             await self._req("POST", f"/api/v1/chats/{chat_id}/messages/{mid}", json={"content": text})
             return chat_id
         return (await self._req("POST", "/api/v1/chats/new", json={"chat": chat}))["id"]
+
+    async def announce(self, chat_id: str, title: str, text: str) -> None:
+        """Show the owner's open Open WebUI pages that this chat has a message: it appears in the sidebar at once, with
+        a note on the screen that opens it. Only a help, so nothing depends on it."""
+        try:
+            from open_webui.socket.main import emit_to_users
+
+            user = await self.user_id()
+            for data in ({"type": "chat:list"}, {"type": "chat:completion", "data": {"done": True, "title": title, "content": text}}):
+                await emit_to_users("events", {"chat_id": chat_id, "message_id": "bluechatbox-connect", "data": data}, [user])
+        except Exception as e:
+            log.debug("couldn't announce the chat: %s", e)
 
     async def delete_chat(self, chat_id: str) -> None:
         await self._req("DELETE", f"/api/v1/chats/{chat_id}")
@@ -272,7 +339,9 @@ class Owui:
         return True
 
     async def user_id(self) -> str:
-        """Whose key this is."""
+        """Whose account this works with."""
+        if not self.key:
+            return self._user
         from open_webui.models.users import Users
 
         u = await Users.get_user_by_api_key(self.key)

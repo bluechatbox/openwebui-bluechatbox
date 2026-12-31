@@ -7,7 +7,7 @@ from pathlib import Path
 import httpx
 
 HERE = Path(__file__).resolve().parent; TMP = tempfile.mkdtemp(); n = 0
-ENV = {**os.environ, "DATA_DIR": TMP, "WEBUI_SECRET_KEY": "test-only-" + "x" * 40, "HF_HUB_OFFLINE": "1", "ENABLE_OLLAMA_API": "false", "ENABLE_API_KEYS": "true",
+ENV = {**os.environ, "DATA_DIR": TMP, "WEBUI_SECRET_KEY": "test-only-" + "x" * 40, "HF_HUB_OFFLINE": "1", "ENABLE_OLLAMA_API": "false", "ENABLE_API_KEYS": os.environ.get("KEYS", "false"),
        "OPENAI_API_BASE_URL": "http://127.0.0.1:9101/v1", "OPENAI_API_KEY": "x", "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost",
        "BLUECHATBOX_BASE_URL": "http://127.0.0.1:9100", "AUDIO_STT_ENGINE": "openai", "AUDIO_STT_OPENAI_API_BASE_URL": "http://127.0.0.1:9101/v1", "AUDIO_STT_OPENAI_API_KEY": "x", "AUDIO_STT_MODEL": "whisper", "AUDIO_TTS_OPENAI_API_BASE_URL": "http://127.0.0.1:9101/v1", "AUDIO_TTS_OPENAI_API_KEY": "x", "RAG_EMBEDDING_ENGINE": "openai",
        "ENABLE_TOOL_PERMISSIONS": "true", "BYPASS_EMBEDDING_AND_RETRIEVAL": "true"}
@@ -62,13 +62,15 @@ try:
     r = c.post("/api/v1/functions/create", json={"id": "bluechatbox", "name": "BlueChatBox", "content": code, "meta": {"description": "x"}}); ok(r.status_code == 200 and r.json()["type"] == "event", "Open WebUI takes the function", r.text)
     spec = c.get("/api/v1/functions/id/bluechatbox/valves/spec").json(); ok("api_key" in spec["properties"], "its settings show")
     ok(c.post("/api/v1/functions/id/bluechatbox/toggle").json()["is_active"], "it switches on")
-    ok(until(lambda: "API key" in status()), "without an API key, the settings say what to do", status()); ok(st()["signups"] == 0, "...and no BlueChatBox account is made yet")
+    if ENV["ENABLE_API_KEYS"] == "true":  # with a key, as in 0.1
+        valves(api_key=c.post("/api/v1/auths/api_key").json()["api_key"])
+    else: ok(c.post("/api/v1/auths/api_key").status_code == 403, "(API keys are off, as they are by default)")
+    ok(until(lambda: "claim/xyz" in status() and "ABC-123" in status()), "no key needed: the link and the code show in the settings", status())
     valves(api_key="sk-wrong"); ok(until(lambda: "refused this API key" in status()), "a wrong key is named as such", status())
-    key = c.post("/api/v1/auths/api_key").json()["api_key"]; valves(api_key=key)
-    ok(until(lambda: "claim/xyz" in status() and "ABC-123" in status()), "with a key: the link and the code show in the settings", status())
+    valves(api_key="" if ENV["ENABLE_API_KEYS"] != "true" else c.post("/api/v1/auths/api_key").json()["api_key"]); ok(until(lambda: "claim/xyz" in status()), "...and without it the link is back", status())
     ch = until(lambda: next((x for x in mychats() if x["title"] == "Connect BlueChatBox"), None)); ok(ch, "...and as a chat in the sidebar")
     note = lambda: list(c.get(f"/api/v1/chats/{ch['id']}").json()["chat"]["history"]["messages"].values())[0]["content"]
-    ok("claim/xyz" in note() and "ABC-123" in note(), "...with the link in it"); ok(st()["signups"] == 1, "one account was made")
+    ok("claim/xyz" in note() and "ABC-123" in note() and "(Tony)" in note(), "...with the link in it, and whose account it is", note()); ok(st()["signups"] == 1, "one account was made")
     f.post("/ctl/set", json={"claimed": True, "eager": True}); ok(after(0, pred=lambda x: "I'm your Open WebUI" in x["content"]), "approved: it says hello in BlueChatBox")
     ok(until(lambda: "Connected to Koala" in status()), "...the settings say so", status()); ok(until(lambda: "@koala" in note() and "claim/xyz" not in note()), "...and the chat says who approved it", note())
     ok(until(lambda: calls("set_capabilities")) and calls("set_capabilities")[0]["plugin"] == "open-webui-bluechatbox", "BlueChatBox knows what the plugin can do")

@@ -67,6 +67,7 @@ jobs:
           pip install --force-reinstall --no-deps dist/*.whl
           python tests/e2e_sim.py
           python tests/limits_sim.py
+          LIVE_LOG="$RUNNER_TEMP/account.log" python tests/account_sim.py || { tail -60 "$RUNNER_TEMP/account.log"; exit 1; }
           LIVE_LOG="$RUNNER_TEMP/server.log" python tests/live_sim.py || { tail -60 "$RUNNER_TEMP/server.log"; exit 1; }
 
   docker:
